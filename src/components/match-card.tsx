@@ -12,6 +12,7 @@ import { ChevronRight } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { flagFor, type Match } from "@/lib/betting-data";
 import { useBetSlip } from "@/lib/betslip";
+import { selectionFromOutcome } from "@/lib/live-bet-slip";
 
 export function MatchCard({ match, marketId }: { match: Match; marketId?: string }) {
   const { toggle, has } = useBetSlip();
@@ -63,7 +64,7 @@ export function MatchCard({ match, marketId }: { match: Match; marketId?: string
           {main.outcomes.map((o) => {
             const id = `${match.id}-${main.id}-${o.id}`;
             const active = has(id);
-            const isLocked = Boolean(o.locked || o.odds <= 0);
+            const isLocked = Boolean(o.locked || o.odds <= 0 || (match.live && !o.bookMakerId));
 
             if (isLocked) {
               return (
@@ -86,22 +87,7 @@ export function MatchCard({ match, marketId }: { match: Match; marketId?: string
               <button
                 key={o.id}
                 type="button"
-                onClick={() =>
-                  toggle({
-                    id,
-                    matchId: match.id,
-                    match: `${match.home} v ${match.away}`,
-                    market: main.name,
-                    pick: o.label,
-                    betOption: o.id,
-                    ...(o.line !== undefined ? { line: o.line } : {}),
-                    odds: o.odds,
-                    ...(o.betCategory !== undefined ? { betCategory: o.betCategory } : {}),
-                    ...(o.matchOddId !== undefined ? { matchOddId: o.matchOddId } : {}),
-                    ...(o.bookMakerId !== undefined ? { bookMakerId: o.bookMakerId } : {}),
-                    isLive: Boolean(match.live),
-                  })
-                }
+                onClick={() => toggle(selectionFromOutcome(match, main.id, main.name, o))}
                 className={`flex h-9 flex-col items-center justify-center rounded border px-1 text-xs font-bold tabular-nums transition-all ${
                   active
                     ? "border-odds-active bg-odds-active text-odds-active-foreground"

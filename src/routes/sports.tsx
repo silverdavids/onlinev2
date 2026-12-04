@@ -1,7 +1,7 @@
 /**
  * routes/sports.tsx — SPORTS book page.
  * Upcoming / Popular / Live tabs over live and prematch fixtures from
- * SmartBet feeds (https://api-games.smbet.net and wss://socket.smbet.net).
+ * SmartBet prematch and live feeds.
  * Desktop uses a 60/40 grid: scrollable match list left, stationary bet slip right.
  */
 import { useState } from "react";
@@ -20,9 +20,10 @@ import { usePrematchGames } from "@/hooks/use-prematch-games";
 import { useLiveGames } from "@/hooks/use-live-games";
 
 export const Route = createFileRoute("/sports")({
-  validateSearch: (search: Record<string, unknown>): { league?: string } => ({
-    league: typeof search.league === "string" ? search.league : undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>): { league?: string } => {
+    const league = search["league"];
+    return typeof league === "string" ? { league } : {};
+  },
   head: () => ({
     meta: [
       { title: "Sports betting · Today's football odds in UGX | SMARTBET" },

@@ -29,6 +29,13 @@ export function normalizeBooking(value: unknown) {
     throw new Error("Missing SmartBet booking code.");
   return { success: true, bookingCode: String(code) };
 }
+export type LiveBetDetails = {
+  shortCode?: number;
+  betMinute?: number;
+  period?: number;
+  scores?: string;
+};
+
 export type BackendSelection = {
   id: string;
   matchId: string;
@@ -129,6 +136,7 @@ export function normalizeDepositRequest(value: unknown) {
     code: reference(row["code"]),
     amount: finite(row["amount"]),
     status: "PENDING",
+    ...(row["existing"] === true ? { existing: true } : {}),
     message: String(row["message"] ?? ""),
   };
 }
@@ -141,7 +149,7 @@ export function normalizeDepositStatus(value: unknown) {
       ? "SUCCESSFUL"
       : row["Status"] === -1
         ? "FAILED"
-        : row["Status"] === 0
+        : row["Status"] === 0 || row["Status"] === 4
           ? "PENDING"
           : "UNKNOWN";
   return {
@@ -149,6 +157,7 @@ export function normalizeDepositStatus(value: unknown) {
     status,
     amount: finite(row["Amount"]),
     ...(row["Balance"] == null ? {} : { balance: finite(row["Balance"]) }),
+    ...(row["ConfirmationWindowClosed"] === true ? { confirmationWindowClosed: true } : {}),
     ...(typeof row["UpdatedAt"] === "string" ? { updateTime: row["UpdatedAt"] } : {}),
   };
 }
@@ -204,6 +213,7 @@ export function buildDevelopTicket(
     matchOddId?: number;
     line?: string | number | null;
     isLive?: boolean;
+    liveDetails?: LiveBetDetails;
   }>,
   stake: number,
 ) {
@@ -220,8 +230,9 @@ export function buildDevelopTicket(
       !/^[1-9][0-9]*$/.test(selection.matchId) ||
       !Number.isSafeInteger(Number(selection.matchId)) ||
       Number(selection.matchId) > 2147483647 ||
-      !Number.isSafeInteger(selection.matchOddId) ||
+      (!selection.isLive && !Number.isSafeInteger(selection.matchOddId)) ||
       !Number.isSafeInteger(selection.bookMakerId) ||
+      (selection.isLive && selection.bookMakerId! <= 0) ||
       !selection.betCategory ||
       !selection.betOption ||
       !Number.isFinite(selection.odds) ||
@@ -236,9 +247,13 @@ export function buildDevelopTicket(
       bookMakerId: selection.bookMakerId!,
       line: selection.line == null ? null : String(selection.line),
       matchId: Number(selection.matchId),
-      matchOddId: selection.matchOddId!,
+      // Live prices are resolved by match, market, option and line. The live feed has no SQL odd ID.
+      ...(!selection.isLive || Number.isSafeInteger(selection.matchOddId)
+        ? { matchOddId: selection.matchOddId }
+        : {}),
       odd: selection.odds,
       IsLive: selection.isLive === true,
+      ...(selection.isLive ? selection.liveDetails : {}),
     };
   });
   return {

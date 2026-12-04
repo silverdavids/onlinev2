@@ -12,6 +12,8 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import type { LiveBetDetails } from "./backend-contracts";
+
 /** A single selectable price inside a market (e.g. "1" @ 2.05). */
 export type Outcome = {
   id: string;
@@ -21,6 +23,7 @@ export type Outcome = {
   bookMakerId?: number;
   line?: number | string | null;
   betCategory?: string;
+  betOption?: string;
   locked?: boolean;
 };
 
@@ -51,6 +54,7 @@ export type Match = {
   day: KickoffDay;
   popular?: boolean;
   live?: { minute: number; homeScore: number; awayScore: number };
+  liveDetails?: LiveBetDetails;
   marketCount: number;
   markets: Market[];
 };

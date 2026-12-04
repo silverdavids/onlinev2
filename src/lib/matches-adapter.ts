@@ -304,59 +304,57 @@ export function adaptPrematchGame(game: PrematchGame): Match {
 }
 
 /**
- * Live game entry shape from Socket.IO buffers event
+ * Live game entry from an SSE buffers event or HTTP snapshot.
  */
-export interface LiveSocketGameRaw {
+export interface LiveGameRaw {
   std: number | string; // match ID
+  bm?: number; // bookmaker ID
+  b?: number; // game suspension
   cd?: string | number; // short code
   t1?: { n?: string }; // home team
   t2?: { n?: string }; // away team
   inf?: string; // league
-  sc?: { goal?: string | number[] }; // score
+  sc?: { goal?: string | number[]; GOAL?: string | number[] }; // score
   tm?: number; // match clock
+  minute?: number;
+  p?: number | string;
   tss?: string | number;
   st?: string; // status
   stn?: string;
+  btRemove?: string[];
   bt?: Array<{
-    id?: string | number;
     n?: string;
     b?: number;
-    h?: number;
-    o?: Array<{ id?: string | number; n?: string; v?: number; b?: number }>;
-    items?: Array<{ id?: string | number; n?: string; p?: number; b?: number }>;
+    h?: number | string | null;
+    l?: number | string | null;
+    o?: Array<{ n?: string; v?: number; b?: number }>;
+    items?: Array<{ n?: string; p?: number; b?: number }>;
   }>;
 }
 
 /**
- * Adapts a LiveSocketGameRaw into a live Match.
+ * Adapts the feed's game entry into a live Match.
  */
-export function adaptLiveGame(raw: LiveSocketGameRaw, previousMatch?: Match): Match {
-  let homeScore = 0;
-  let awayScore = 0;
-
-  if (raw.sc?.goal) {
-    if (typeof raw.sc.goal === "string" && raw.sc.goal.includes(":")) {
-      const parts = raw.sc.goal.split(":");
-      homeScore = parseInt(parts[0] ?? "0", 10) || 0;
-      awayScore = parseInt(parts[1] ?? "0", 10) || 0;
-    } else if (Array.isArray(raw.sc.goal) && raw.sc.goal.length >= 2) {
-      homeScore = Number(raw.sc.goal[0]) || 0;
-      awayScore = Number(raw.sc.goal[1]) || 0;
-    }
-  } else if (previousMatch?.live) {
-    homeScore = previousMatch.live.homeScore;
-    awayScore = previousMatch.live.awayScore;
-  }
+export function adaptLiveGame(raw: LiveGameRaw): Match {
+  const score = raw.sc?.goal ?? raw.sc?.GOAL;
+  const goals =
+    typeof score === "string" && /^\d+\s*:\s*\d+$/.test(score)
+      ? score.split(":").map(Number)
+      : score;
+  const [homeScore, awayScore] = Array.isArray(goals) ? goals : [];
+  const blocked = Boolean(raw.b) || ["1017", "1021", "1022"].includes(String(raw.st ?? ""));
+  const bookMakerId = Number.isSafeInteger(raw.bm) && raw.bm! > 0 ? raw.bm : undefined;
 
   const { country, league } = parseCountryAndLeague(raw.inf);
 
   const rawMarkets = raw.bt || [];
-  let markets: Market[] = rawMarkets.map((m, idx) => {
+  const markets: Market[] = rawMarkets.flatMap((m) => {
     const rawOdds = m.o || m.items || [];
     const isMarketBlocked = Boolean(m.b && m.b > 0);
 
     const rawName = (m.n || "").trim();
-    let marketName = rawName || "1X2";
+    if (!rawName) return [];
+    let marketName = rawName;
     let marketId = marketName.toLowerCase();
 
     const upperName = rawName.toUpperCase();
@@ -375,15 +373,23 @@ export function adaptLiveGame(raw: LiveSocketGameRaw, previousMatch?: Match): Ma
     } else if (upperName === "1X2_H1" || upperName === "1ST HALF 1X2") {
       marketId = "1x2_h1";
       marketName = "1st Half 1X2";
-    } else if (upperName === "OU" || upperName === "OVER/UNDER" || upperName.startsWith("OU_")) {
-      const lineStr = m.h !== undefined && m.h !== null ? String(m.h) : "2.5";
-      marketId = `ou${lineStr.replace(".", "")}`;
-      marketName = `Total goals ${lineStr}`;
     }
 
-    const prevMarket = previousMatch?.markets.find((pm) => pm.id === marketId);
+    const line = m.l ?? m.h ?? null;
+    if (line !== null) {
+      const lineStr = String(line);
+      if (upperName === "OU" || upperName === "OVER/UNDER") {
+        marketId = /^[123]\.5$/.test(lineStr) ? `ou${lineStr.replace(".", "")}` : `ou:${lineStr}`;
+        marketName = `Total goals ${lineStr}`;
+      } else {
+        marketId = `${marketId}:${lineStr}`;
+        marketName = `${marketName} ${lineStr}`;
+      }
+    }
 
-    const outcomes: Outcome[] = rawOdds.map((item, i) => {
+    const outcomes: Outcome[] = rawOdds.flatMap((item) => {
+      const name = item.n?.trim();
+      if (!name) return [];
       let oddVal = 0;
       if ("v" in item && typeof item.v === "number" && item.v > 0) {
         oddVal = item.v;
@@ -393,26 +399,24 @@ export function adaptLiveGame(raw: LiveSocketGameRaw, previousMatch?: Match): Ma
 
       const isOutcomeBlocked = Boolean(item.b && item.b > 0);
 
-      // If missing in an incremental delta update, fall back to previous market outcome
-      if (oddVal <= 0 && prevMarket && !isMarketBlocked && !isOutcomeBlocked) {
-        const prevOutcome = prevMarket.outcomes.find(
-          (po) =>
-            po.id === String(item.id || item.n || i) || po.label === (item.n || String(i + 1)),
-        );
-        if (prevOutcome && prevOutcome.odds > 0) {
-          oddVal = prevOutcome.odds;
-        }
-      }
-
-      const locked = isMarketBlocked || isOutcomeBlocked || oddVal <= 0;
-
-      return {
-        id: String(item.id || item.n || i),
-        label: item.n || String(i + 1),
-        odds: oddVal > 0 ? Number(oddVal.toFixed(2)) : 0,
-        locked,
-        betCategory: m.n,
-      };
+      const odds = Number.isFinite(oddVal) ? Number(oddVal.toFixed(2)) : 0;
+      return [
+        {
+          id: name,
+          label: name,
+          odds,
+          locked:
+            blocked ||
+            isMarketBlocked ||
+            isOutcomeBlocked ||
+            odds <= 1 ||
+            bookMakerId === undefined,
+          betCategory: rawName,
+          betOption: name,
+          ...(bookMakerId !== undefined ? { bookMakerId } : {}),
+          line,
+        },
+      ];
     });
 
     // Sort outcomes according to standard betting order
@@ -428,17 +432,14 @@ export function adaptLiveGame(raw: LiveSocketGameRaw, previousMatch?: Match): Ma
       });
     }
 
-    return {
-      id: marketId,
-      name: marketName,
-      outcomes,
-    };
+    return [
+      {
+        id: marketId,
+        name: marketName,
+        outcomes,
+      },
+    ];
   });
-
-  // If new packet had no markets but previous match did, retain previous markets
-  if (markets.length === 0 && previousMatch && previousMatch.markets.length > 0) {
-    markets = previousMatch.markets;
-  }
 
   // Sort markets to prioritize 1X2, OU 2.5, BTTS, DC, DNB
   const PRIORITY_ORDER = ["1x2", "ou25", "btts", "dc", "dnb", "ou15", "ou35", "1x2_h1"];
@@ -456,29 +457,40 @@ export function adaptLiveGame(raw: LiveSocketGameRaw, previousMatch?: Match): Ma
     if (m.outcomes.length > 0) sortedMarkets.push(m);
   });
 
-  let minute = previousMatch?.live?.minute || 45;
-  if (typeof raw.tss === "string" && raw.tss.includes(":")) {
-    minute = parseInt(raw.tss.split(":")[0] ?? "45", 10) || 45;
-  } else if (typeof raw.tm === "number" && raw.tm > 0) {
-    minute = Math.min(90, Math.max(1, Math.floor(raw.tm / 60)));
-  }
+  const clockMinute = typeof raw.tss === "string" ? raw.tss.match(/^(\d+):/)?.[1] : undefined;
+  const minute =
+    raw.minute ??
+    (clockMinute !== undefined ? Number(clockMinute) : undefined) ??
+    (raw.tm !== undefined ? Math.floor(raw.tm / 60) : undefined);
+  const period = raw.p === undefined ? undefined : Number(raw.p);
+  const shortCode = Number(raw.cd);
 
   return {
-    id: String(raw.std || raw.cd || previousMatch?.id || Math.random().toString(36).slice(2, 8)),
+    id: String(raw.std),
     sport: "Football",
-    league: league && league !== "Live" ? league : previousMatch?.league || "Live In-Play",
-    country: country || previousMatch?.country || "International",
-    home: raw.t1?.n || previousMatch?.home || "Home FC",
-    away: raw.t2?.n || previousMatch?.away || "Away FC",
+    league,
+    country,
+    home: raw.t1?.n || "Home FC",
+    away: raw.t2?.n || "Away FC",
     startsAt: "Live",
     day: "today",
     popular: true,
     live: {
-      minute,
-      homeScore,
-      awayScore,
+      minute: minute ?? 0,
+      homeScore: homeScore ?? 0,
+      awayScore: awayScore ?? 0,
     },
-    marketCount: sortedMarkets.length > 0 ? sortedMarkets.length : 12,
+    liveDetails: {
+      ...(Number.isSafeInteger(shortCode) && shortCode > 0 ? { shortCode } : {}),
+      ...(minute !== undefined && Number.isFinite(minute) && minute >= 0
+        ? { betMinute: minute }
+        : {}),
+      ...(period !== undefined && Number.isSafeInteger(period) && period >= 0 ? { period } : {}),
+      ...(Number.isSafeInteger(homeScore) && Number.isSafeInteger(awayScore)
+        ? { scores: `${homeScore} : ${awayScore}` }
+        : {}),
+    },
+    marketCount: sortedMarkets.length,
     markets: sortedMarkets,
   };
 }

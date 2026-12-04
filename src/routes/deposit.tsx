@@ -6,7 +6,7 @@
  * - Real-time USSD Payment Status Polling (GET /api/Online/DepositStatus/{code})
  * - Wallet status and financial confirmation from SmartBet
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -17,7 +17,6 @@ import {
   RotateCw,
   ArrowRight,
   ShieldCheck,
-  X,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +27,10 @@ import { ApiError, smartBetApi } from "@/lib/api-smartbet";
 import { usePaymentPoller } from "@/hooks/use-payment-poller";
 
 export const Route = createFileRoute("/deposit")({
+  validateSearch: (search: Record<string, unknown>): { reference?: string } => {
+    const reference = search["reference"];
+    return typeof reference === "string" && reference.trim() ? { reference: reference.trim() } : {};
+  },
   head: () => ({
     meta: [
       { title: "Deposit · SMARTBET" },
@@ -74,6 +77,7 @@ const quickAmounts = [2000, 5000, 10000, 20000, 50000, 100000];
 
 function DepositPage() {
   const router = useRouter();
+  const { reference } = Route.useSearch();
   const { balance, bonusBalance, phoneNumber, loading, refresh, syncBalance } = useWallet();
   const [method, setMethod] = useState("mtn");
   const [phone, setPhone] = useState("");
@@ -81,6 +85,10 @@ function DepositPage() {
   const [promoCode, setPromoCode] = useState("");
   const [amount, setAmount] = useState(10000);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [depositCheck, setDepositCheck] = useState<"checking" | "ready" | "unavailable">(
+    "checking",
+  );
   const [voucherCode, setVoucherCode] = useState("");
   const [redeemingVoucher, setRedeemingVoucher] = useState(false);
 
@@ -98,6 +106,35 @@ function DepositPage() {
     void refresh();
     toast.success(`Deposit confirmed! ${formatUgx(creditedAmount)} credited to your wallet.`);
   });
+
+  const { startPolling } = poller;
+  useEffect(() => {
+    if (depositCheck !== "checking") return;
+    let cancelled = false;
+    const status = reference
+      ? smartBetApi.getDepositStatus(reference)
+      : smartBetApi.getActiveMobileMoneyDeposit();
+    void status.then(
+      (active) => {
+        if (cancelled) return;
+        if (active?.code)
+          startPolling(active.code, active.amount, "", active.confirmationWindowClosed);
+        setDepositCheck("ready");
+      },
+      () => {
+        if (!cancelled) setDepositCheck("unavailable");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [depositCheck, reference, startPolling]);
+
+  async function resetDeposit() {
+    await router.navigate({ to: "/deposit", search: {}, replace: true });
+    poller.reset();
+    setDepositCheck("checking");
+  }
 
   async function onRedeemVoucher(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -131,6 +168,7 @@ function DepositPage() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submittingRef.current || depositCheck !== "ready" || poller.isWaitingApproval) return;
     if (amount < 1000) {
       toast.error("Minimum deposit is UGX 1,000");
       return;
@@ -140,6 +178,7 @@ function DepositPage() {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
 
     try {
@@ -150,14 +189,17 @@ function DepositPage() {
         throw new Error(res.message || "SmartBet did not confirm the deposit request.");
 
       // Poll the transaction status reported by SmartBet.
-      poller.startPolling(code, amount, phone, method);
+      startPolling(code, res.amount || amount, res.existing ? "" : phone);
+      void router.navigate({ to: "/deposit", search: { reference: code }, replace: true });
     } catch (err) {
       if (err instanceof ApiError && err.status && err.status >= 400 && err.status < 500) {
         toast.error(err.message);
       } else {
-        toast.error(err instanceof Error ? err.message : "Deposit request failed");
+        toast.error("Submission is unconfirmed. Checking for an active deposit.");
+        setDepositCheck("checking");
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -199,17 +241,19 @@ function DepositPage() {
           </div>
 
           <div>
-            <span
-              className={`inline-block rounded px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${
-                poller.method === "mtn" ? "bg-amber-400 text-slate-950" : "bg-red-600 text-white"
-              }`}
-            >
-              {poller.method.toUpperCase()} MoMo Request Submitted
-            </span>
-            <h2 className="mt-2 font-display text-lg font-bold">Await Payment Confirmation</h2>
+            <h2 className="mt-2 font-display text-lg font-bold">
+              {poller.confirmationWindowClosed
+                ? "Deposit Awaiting Reconciliation"
+                : poller.countdown
+                  ? "Await Payment Confirmation"
+                  : "Deposit Pending"}
+            </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              When a USSD confirmation prompt arrives, approve it on{" "}
-              <strong className="text-foreground">{poller.phone}</strong>.
+              {poller.confirmationWindowClosed
+                ? "The confirmation window ended. A confirmed payment will still be credited."
+                : poller.phone && poller.countdown > 0
+                  ? `Approve the USSD prompt on ${poller.phone} when it arrives.`
+                  : "We’ll keep checking this deposit for confirmation."}
             </p>
           </div>
 
@@ -241,49 +285,19 @@ function DepositPage() {
             </div>
           </div>
 
-          {/* 90-second Countdown bar */}
-          <div className="space-y-1.5">
-            <div className="flex justify-between text-[11px] font-semibold text-muted-foreground">
-              <span>Awaiting PIN confirmation</span>
-              <span className="font-mono tabular-nums text-foreground">{poller.countdown}s</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
-              <div
-                className="h-full bg-accent transition-all duration-1000 ease-linear"
-                style={{ width: `${(poller.countdown / 90) * 100}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="rounded-md bg-secondary/30 p-2.5 text-left text-[11px] text-muted-foreground space-y-1">
-            <div className="flex items-start gap-1.5">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-accent" />
-              <span>
-                Enter your Mobile Money PIN on your phone to complete this deposit. The page will
-                automatically update immediately.
-              </span>
-            </div>
-          </div>
-
-          <div className="flex gap-2 pt-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={poller.cancelPolling}
-              className="flex-1 text-xs"
-            >
-              <X className="mr-1 h-3.5 w-3.5" /> Cancel
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full text-xs"
+            onClick={poller.checkNow}
+          >
+            <RotateCw className="mr-1 h-3.5 w-3.5" /> Check Status
+          </Button>
+          {poller.confirmationWindowClosed && (
+            <Button type="button" className="w-full text-xs" onClick={resetDeposit}>
+              Start a New Deposit
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={poller.checkNow}
-              className="flex-1 text-xs bg-accent text-accent-foreground hover:opacity-90"
-            >
-              <RotateCw className="mr-1 h-3.5 w-3.5" /> Check Now
-            </Button>
-          </div>
+          )}
         </section>
       ) : poller.status === "success" ? (
         /* ─────────────────────────────────────────────────────────────────────────────
@@ -321,7 +335,7 @@ function DepositPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={poller.reset}
+              onClick={resetDeposit}
               className="flex-1 text-xs"
             >
               Deposit Again
@@ -335,9 +349,9 @@ function DepositPage() {
             </Button>
           </div>
         </section>
-      ) : poller.status === "expired" || poller.status === "failed" ? (
+      ) : poller.status === "failed" ? (
         /* ─────────────────────────────────────────────────────────────────────────────
-           STATE 3: TIMED OUT OR FAILED
+           STATE 3: PROVIDER FAILURE
            ───────────────────────────────────────────────────────────────────────────── */
         <section className="space-y-4 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-destructive/20 text-destructive">
@@ -345,32 +359,13 @@ function DepositPage() {
           </div>
 
           <div>
-            <h2 className="font-display text-lg font-bold">
-              {poller.status === "expired" ? "USSD Prompt Timed Out" : "Deposit Declined"}
-            </h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {poller.errorMessage ||
-                "No PIN approval was received within 90 seconds. If funds were deducted, tap Check Status."}
-            </p>
+            <h2 className="font-display text-lg font-bold">Deposit Declined</h2>
+            <p className="mt-1 text-xs text-muted-foreground">{poller.errorMessage}</p>
           </div>
 
-          <div className="flex gap-2 pt-1">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={poller.reset}
-              className="flex-1 text-xs"
-            >
-              Try Again
-            </Button>
-            <Button
-              type="button"
-              onClick={poller.checkNow}
-              className="flex-1 text-xs bg-accent text-accent-foreground hover:opacity-90"
-            >
-              <RotateCw className="mr-1 h-3.5 w-3.5" /> Check Status
-            </Button>
-          </div>
+          <Button type="button" variant="outline" onClick={resetDeposit} className="w-full text-xs">
+            Try Again
+          </Button>
         </section>
       ) : (
         /* ─────────────────────────────────────────────────────────────────────────────
@@ -497,7 +492,21 @@ function DepositPage() {
                 />
               </div>
 
-              <Button type="submit" className="w-full" disabled={submitting || amount < 1000}>
+              {depositCheck === "unavailable" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => setDepositCheck("checking")}
+                >
+                  Retry Deposit Status Check
+                </Button>
+              )}
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={submitting || depositCheck !== "ready" || amount < 1000}
+              >
                 {submitting ? "Initiating USSD Prompt..." : `Deposit ${formatUgx(amount)}`}
               </Button>
 

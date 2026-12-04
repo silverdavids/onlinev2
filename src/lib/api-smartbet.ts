@@ -20,6 +20,7 @@ import {
   pagination,
   type BackendBet,
   type BackendSelection,
+  type LiveBetDetails,
 } from "./backend-contracts";
 import { API_CONFIG } from "./api-config";
 import { normalizeRecoveryPhone, RECOVERY_PURPOSE } from "./password-recovery";
@@ -132,19 +133,20 @@ interface SmartBetStatementItem {
   method?: string | null;
 }
 
-export interface BetLegPayload {
+export interface BetLegPayload extends LiveBetDetails {
   betCategory: string;
   betOption: string;
   bookMakerId: number;
   line: number | string | null;
   matchId: number;
-  matchOddId: number;
+  matchOddId?: number;
   odd: number;
   IsLive: boolean;
 }
 
 export interface TicketPayload {
   betData: BetLegPayload[];
+  setNo?: number;
   totalBonus: number;
   totalOdds: number;
   totalStake: number;
@@ -170,6 +172,7 @@ export interface DepositRequestResponse {
   code: string;
   transactionCode?: string;
   amount?: number;
+  existing?: boolean;
   status: string;
   message?: string;
 }
@@ -180,6 +183,7 @@ export interface DepositStatusResponse {
   Status?: string;
   amount: number;
   balance?: number;
+  confirmationWindowClosed?: boolean;
   updateTime?: string;
 }
 
@@ -374,6 +378,23 @@ export const smartBetApi = {
 
   async getSetCount(): Promise<{ count?: number; SetCount?: number } | number> {
     return fetchJson(buildUrl(API_CONFIG.backendUrl, "/api/Matches/GetSetCount"));
+  },
+
+  async getCurrentSetNumber(): Promise<number> {
+    const sets = await fetchJson<Array<{ SetNo: number; Status: number }> | null>(
+      buildUrl(API_CONFIG.backendUrl, "/api/Set"),
+    );
+    const active = Array.isArray(sets) ? sets.filter((set) => set?.Status === 1) : [];
+    const setNo = active[0]?.SetNo;
+    if (
+      active.length !== 1 ||
+      typeof setNo !== "number" ||
+      !Number.isSafeInteger(setNo) ||
+      setNo <= 0 ||
+      setNo > 2147483647
+    )
+      throw new ApiError("The active SmartBet betting set is unavailable. Please try again.");
+    return setNo;
   },
 
   // ── 2. Authentication ─────────────────────────────────────────────────────
@@ -684,6 +705,15 @@ export const smartBetApi = {
         API_CONFIG.paymentTimeoutMs,
       ),
     );
+  },
+
+  async getActiveMobileMoneyDeposit(): Promise<DepositStatusResponse | null> {
+    const response = await fetchJson<unknown>(
+      buildUrl(API_CONFIG.backendUrl, "/api/Online/ActiveMobileMoneyDeposit"),
+      {},
+      API_CONFIG.paymentTimeoutMs,
+    );
+    return response === null ? null : normalizeDepositStatus(response);
   },
 
   async getDepositStatus(code: string): Promise<DepositStatusResponse> {

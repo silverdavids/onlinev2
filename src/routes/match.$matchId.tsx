@@ -14,6 +14,7 @@ import {
   type Outcome,
 } from "@/lib/betting-data";
 import { useBetSlip } from "@/lib/betslip";
+import { selectionFromOutcome } from "@/lib/live-bet-slip";
 import { BetSlip } from "@/components/bet-slip";
 import { usePrematchGames, getCachedMatchById } from "@/hooks/use-prematch-games";
 import { useLiveGames } from "@/hooks/use-live-games";
@@ -78,7 +79,7 @@ function extractGoalLine(market: Market): string | null {
  * Groups total goals markets into sorted line rows.
  * STRICT FILTER: Only displays lines ending in .5 (e.g. 0.5, 1.5, 2.5, 3.5, 4.5).
  */
-function buildGoalLineGroups(markets: Market[]): GoalLineGroup[] {
+function buildGoalLineGroups(markets: Market[], halfLinesOnly = true): GoalLineGroup[] {
   const goalLineMap = new Map<string, GoalLineGroup>();
 
   for (const m of markets) {
@@ -90,7 +91,7 @@ function buildGoalLineGroups(markets: Market[]): GoalLineGroup[] {
 
     // Decimal portion must be strictly 0.5 (e.g. 0.5, 1.5, 2.5, 3.5)
     const decimalPart = Math.round(Math.abs(numVal % 1) * 100);
-    if (decimalPart !== 50) {
+    if (halfLinesOnly && decimalPart !== 50) {
       continue;
     }
 
@@ -129,10 +130,10 @@ function MatchDetail() {
   const { matches: prematchMatches, loading: loadingPrematch } = usePrematchGames();
   const { matches: liveMatches, loading: loadingLive } = useLiveGames();
 
-  // Find match in prematch feed, live feed, or local fallback
+  // A fixture can still appear in the prematch feed after its live markets open.
   const match: Match | undefined =
-    prematchMatches.find((m) => m.id === matchId) ||
     liveMatches.find((m) => m.id === matchId) ||
+    prematchMatches.find((m) => m.id === matchId) ||
     fallbackMatches.find((m) => m.id === matchId);
 
   const isLoading = (loadingPrematch || loadingLive) && !match;
@@ -163,9 +164,18 @@ function MatchDetail() {
     );
   }
 
-  const rawMarkets = detailMarkets(match);
+  const rawMarkets = match.live ? match.markets : detailMarkets(match);
 
   const isTotalGoalsMarket = (m: Market) => {
+    if (match.live) {
+      const outcome = m.outcomes[0];
+      return (
+        outcome?.line != null &&
+        ["OU", "OVER/UNDER", "TOTAL GOALS", "OU_H1"].includes(
+          outcome.betCategory?.toUpperCase() ?? "",
+        )
+      );
+    }
     const nameLower = m.name.toLowerCase();
     const idLower = m.id.toLowerCase();
     return (
@@ -200,8 +210,8 @@ function MatchDetail() {
     (m) => isTotalGoalsMarket(m) && isHalfTimeMarket(m),
   );
 
-  const ftGoalLines = buildGoalLineGroups(ftTotalGoalsMarkets);
-  const htGoalLines = buildGoalLineGroups(htTotalGoalsMarkets);
+  const ftGoalLines = buildGoalLineGroups(ftTotalGoalsMarkets, !match.live);
+  const htGoalLines = buildGoalLineGroups(htTotalGoalsMarkets, !match.live);
 
   // Classify standard markets into requested fixed slots
   const nonTotalGoalsMarkets = rawMarkets.filter((m) => !isTotalGoalsMarket(m));
@@ -345,7 +355,7 @@ function MatchDetail() {
   const renderOutcomeBtn = (o: Outcome, marketId: string, marketName: string) => {
     const id = `${match.id}-${marketId}-${o.id}`;
     const active = has(id);
-    const isLocked = Boolean(o.locked || o.odds <= 0);
+    const isLocked = Boolean(o.locked || o.odds <= 0 || (match.live && !o.bookMakerId));
 
     if (isLocked) {
       return (
@@ -368,22 +378,7 @@ function MatchDetail() {
       <button
         key={o.id}
         type="button"
-        onClick={() =>
-          toggle({
-            id,
-            matchId: match.id,
-            match: `${match.home} v ${match.away}`,
-            market: marketName,
-            pick: o.label,
-            betOption: o.id,
-            ...(o.line !== undefined ? { line: o.line } : {}),
-            odds: o.odds,
-            ...(o.betCategory !== undefined ? { betCategory: o.betCategory } : {}),
-            ...(o.matchOddId !== undefined ? { matchOddId: o.matchOddId } : {}),
-            ...(o.bookMakerId !== undefined ? { bookMakerId: o.bookMakerId } : {}),
-            isLive: Boolean(match.live),
-          })
-        }
+        onClick={() => toggle(selectionFromOutcome(match, marketId, marketName, o))}
         className={`flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums transition-colors ${
           active
             ? "bg-odds-active text-odds-active-foreground"

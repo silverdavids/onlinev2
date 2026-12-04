@@ -14,7 +14,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Trash2, X, Ticket, Copy, Receipt } from "lucide-react";
 import { toast } from "sonner";
-import { useBetSlip } from "@/lib/betslip";
+import { LIVE_BOOKING_UNAVAILABLE, useBetSlip } from "@/lib/betslip";
 import { formatUgx } from "@/lib/betting-data";
 
 /** One-tap stake shortcuts (UGX). */
@@ -58,6 +58,10 @@ function SlipBody() {
       setLoadingCode(false);
     }
   };
+
+  const unavailable = selections.some((selection) => selection.unavailable);
+  const oddsChanged = selections.some((selection) => selection.oddsChanged);
+  const liveBookingDisabled = selections.some((selection) => selection.isLive);
 
   if (!selections.length) {
     return (
@@ -130,7 +134,10 @@ function SlipBody() {
                 {s.market} · <span className="text-foreground font-semibold">{s.pick}</span>
               </p>
             </div>
-            <span className="text-[0.7rem] font-bold tabular-nums">{s.odds.toFixed(2)}</span>
+            <div className="text-right text-[0.7rem] font-bold tabular-nums">
+              {s.unavailable ? "Unavailable" : s.odds.toFixed(2)}
+              {s.oddsChanged && <p className="text-[0.6rem] text-muted-foreground">Odds changed</p>}
+            </div>
             <button type="button" aria-label="Remove selection" onClick={() => remove(s.id)}>
               <X className="h-4 w-4 text-muted-foreground" />
             </button>
@@ -221,7 +228,7 @@ function SlipBody() {
           </span>
         </div>
 
-        {bookingCode && (
+        {bookingCode && !liveBookingDisabled && (
           <div className="flex items-center justify-between rounded-md bg-secondary px-3 py-2">
             <span className="font-display text-[0.8rem] font-bold tracking-widest text-primary dark:text-accent">
               {bookingCode}
@@ -241,7 +248,7 @@ function SlipBody() {
 
         <button
           type="button"
-          disabled={actionPending || loading}
+          disabled={actionPending || loading || liveBookingDisabled}
           onClick={async () => {
             setActionPending(true);
             try {
@@ -258,12 +265,16 @@ function SlipBody() {
         >
           {actionPending ? "Generating..." : "Create booking code"}
         </button>
+        {liveBookingDisabled && (
+          <p className="text-[0.65rem] text-muted-foreground">{LIVE_BOOKING_UNAVAILABLE}</p>
+        )}
 
         <button
           type="button"
           disabled={
             actionPending ||
             loading ||
+            unavailable ||
             !settingsReady ||
             stake < settings.MinStake ||
             stake > settings.MaxStake ||
@@ -286,7 +297,11 @@ function SlipBody() {
           }}
           className="w-full rounded-md bg-accent py-3 text-[0.7rem] font-bold uppercase tracking-wide text-accent-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
         >
-          {actionPending ? "Submitting bet..." : "Place bet"}
+          {actionPending
+            ? "Submitting bet..."
+            : oddsChanged
+              ? "Accept odds and place bet"
+              : "Place bet"}
         </button>
       </div>
     </div>

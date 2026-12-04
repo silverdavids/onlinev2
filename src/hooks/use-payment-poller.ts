@@ -12,15 +12,15 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { smartBetApi, type DepositStatusResponse } from "@/lib/api-smartbet";
 
-export type PollerStatus = "idle" | "prompt_sent" | "polling" | "success" | "expired" | "failed";
+export type PollerStatus = "idle" | "prompt_sent" | "polling" | "success" | "failed";
 
 export interface PollerState {
   status: PollerStatus;
   code: string | null;
   amount: number;
   phone: string;
-  method: string;
   countdown: number;
+  confirmationWindowClosed: boolean;
   newBalance: number | null;
   errorMessage: string | null;
 }
@@ -34,8 +34,8 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
     code: null,
     amount: 0,
     phone: "",
-    method: "mtn",
     countdown: INITIAL_COUNTDOWN_SECONDS,
+    confirmationWindowClosed: false,
     newBalance: null,
     errorMessage: null,
   });
@@ -43,6 +43,7 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeCodeRef = useRef<string | null>(null);
+  const inFlightCodeRef = useRef<string | null>(null);
   const onSuccessRef = useRef(onSuccess);
 
   useEffect(() => {
@@ -63,57 +64,41 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
 
   const checkStatus = useCallback(
     async (code: string, currentAmount: number) => {
-      if (!activeCodeRef.current || activeCodeRef.current !== code) return;
+      if (activeCodeRef.current !== code || inFlightCodeRef.current === code) return;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      inFlightCodeRef.current = code;
+      let nextPollDelay = POLLING_INTERVAL_MS;
 
       try {
         const res: DepositStatusResponse = await smartBetApi.getDepositStatus(code);
-        const remoteStatus = String(res?.status || res?.Status || "").toUpperCase();
+        if (activeCodeRef.current !== code || res.code !== code) return;
 
-        if (
-          remoteStatus === "SUCCESSFUL" ||
-          remoteStatus === "APPROVED" ||
-          remoteStatus === "COMPLETED"
-        ) {
+        if (res.status === "SUCCESSFUL") {
           cleanup();
           setState((prev) => ({
             ...prev,
+            amount: res.amount || currentAmount,
             status: "success",
-            newBalance: typeof res.balance === "number" ? res.balance : null,
+            newBalance: res.balance ?? null,
           }));
-
-          if (onSuccessRef.current) {
-            onSuccessRef.current(res.amount || currentAmount, res.balance);
-          }
-          return;
-        }
-
-        if (
-          remoteStatus === "FAILED" ||
-          remoteStatus === "REJECTED" ||
-          remoteStatus === "CANCELLED"
-        ) {
+          onSuccessRef.current?.(res.amount || currentAmount, res.balance);
+        } else if (res.status === "FAILED") {
           cleanup();
           setState((prev) => ({
             ...prev,
             status: "failed",
-            errorMessage: "USSD payment was declined or cancelled on the phone.",
+            errorMessage: "The mobile money provider reported that the payment failed.",
           }));
-
-          return;
-        }
-
-        // Still PENDING, OTP, or UNKNOWN -> queue next poll check
-        if (activeCodeRef.current === code) {
-          pollTimerRef.current = setTimeout(() => {
-            checkStatus(code, currentAmount);
-          }, POLLING_INTERVAL_MS);
+        } else if (res.confirmationWindowClosed) {
+          setState((prev) => ({ ...prev, confirmationWindowClosed: true }));
+          nextPollDelay = 15000;
         }
       } catch {
-        // Network blip; retry polling until countdown ends
+        // Keep checking the same reference after a temporary status error.
+      } finally {
+        if (inFlightCodeRef.current === code) inFlightCodeRef.current = null;
         if (activeCodeRef.current === code) {
-          pollTimerRef.current = setTimeout(() => {
-            checkStatus(code, currentAmount);
-          }, POLLING_INTERVAL_MS);
+          pollTimerRef.current = setTimeout(() => checkStatus(code, currentAmount), nextPollDelay);
         }
       }
     },
@@ -121,7 +106,7 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
   );
 
   const startPolling = useCallback(
-    (code: string, amount: number, phone: string, method = "mtn") => {
+    (code: string, amount: number, phone: string, confirmationWindowClosed = false) => {
       cleanup();
       activeCodeRef.current = code;
 
@@ -130,25 +115,17 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
         code,
         amount,
         phone,
-        method,
         countdown: INITIAL_COUNTDOWN_SECONDS,
+        confirmationWindowClosed,
         newBalance: null,
         errorMessage: null,
       });
 
-      // Countdown tick every 1000ms
+      // The display timer does not decide whether the payment has finished.
       countdownTimerRef.current = setInterval(() => {
-        setState((prev) => {
-          if (prev.countdown <= 1) {
-            cleanup();
-            return {
-              ...prev,
-              countdown: 0,
-              status: prev.status === "success" ? "success" : "expired",
-            };
-          }
-          return { ...prev, countdown: prev.countdown - 1 };
-        });
+        setState((prev) =>
+          prev.countdown > 0 ? { ...prev, countdown: prev.countdown - 1 } : prev,
+        );
       }, 1000);
 
       // Start initial status poll after 2 seconds
@@ -161,10 +138,7 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
   );
 
   const checkNow = useCallback(() => {
-    if (state.code) {
-      activeCodeRef.current = state.code;
-      checkStatus(state.code, state.amount);
-    }
+    if (state.code) void checkStatus(state.code, state.amount);
   }, [state.code, state.amount, checkStatus]);
 
   const reset = useCallback(() => {
@@ -174,8 +148,8 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
       code: null,
       amount: 0,
       phone: "",
-      method: "mtn",
       countdown: INITIAL_COUNTDOWN_SECONDS,
+      confirmationWindowClosed: false,
       newBalance: null,
       errorMessage: null,
     });
@@ -190,7 +164,6 @@ export function usePaymentPoller(onSuccess?: (amount: number, balance?: number) 
   return {
     ...state,
     startPolling,
-    cancelPolling: reset,
     checkNow,
     reset,
     isWaitingApproval: state.status === "prompt_sent" || state.status === "polling",

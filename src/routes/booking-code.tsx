@@ -11,7 +11,7 @@ import { Copy, Ticket, ArrowRight, Check } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { useBetSlip } from "@/lib/betslip";
+import { LIVE_BOOKING_UNAVAILABLE, useBetSlip } from "@/lib/betslip";
 import { formatUgx, matches } from "@/lib/betting-data";
 import { smartBetApi } from "@/lib/api-smartbet";
 
@@ -37,7 +37,10 @@ function BookingCodePage() {
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
-  const myCode = bookingCode;
+  const liveBookingDisabled = selections.some((selection) => selection.isLive);
+  const myCode = liveBookingDisabled ? null : bookingCode;
+  const unavailable = selections.some((selection) => selection.unavailable);
+  const oddsChanged = selections.some((selection) => selection.oddsChanged);
 
   const load = async () => {
     const cleanCode = code.trim().toUpperCase();
@@ -94,7 +97,7 @@ function BookingCodePage() {
           </span>
           <button
             type="button"
-            disabled={loading || selections.length === 0}
+            disabled={loading || selections.length === 0 || liveBookingDisabled}
             onClick={async () => {
               setLoading(true);
               try {
@@ -120,7 +123,9 @@ function BookingCodePage() {
           </button>
         </div>
         <p className="mt-2 text-[11px] text-muted-foreground">
-          Anyone with this code can instantly load your exact selections.
+          {liveBookingDisabled
+            ? LIVE_BOOKING_UNAVAILABLE
+            : "Anyone with this code can instantly load your exact selections."}
         </p>
       </section>
 
@@ -130,6 +135,10 @@ function BookingCodePage() {
             Current Slip Preview
           </p>
           <div className="space-y-1.5 text-xs">
+            {unavailable && <p>A live selection is unavailable. Review your bet slip.</p>}
+            {oddsChanged && (
+              <p>Live odds have changed. Review the updated prices in your bet slip.</p>
+            )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Selections</span>
               <span className="font-semibold">{selections.length}</span>

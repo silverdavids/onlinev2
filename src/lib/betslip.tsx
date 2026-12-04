@@ -1,4 +1,4 @@
-import { buildDevelopTicket } from "@/lib/backend-contracts";
+import { buildDevelopTicket, type LiveBetDetails } from "@/lib/backend-contracts";
 /**
  * betslip.tsx
  * ─────────────────────────────────────────────────────────────────────────────
@@ -23,7 +23,12 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, smartBetApi, type TicketPayload, type OnlineSettings } from "./api-smartbet";
-import { formatUgx } from "./betting-data";
+import {
+  applyLiveOddsChanges,
+  resolveLiveSelections,
+  verifyLiveSelectionPrices,
+} from "./live-bet-slip";
+import { liveFeed } from "./live-feed";
 import { useWalletContext } from "./wallet-context";
 
 /** One leg on the slip. `id` must be unique per match+market+outcome. */
@@ -40,6 +45,10 @@ export type Selection = {
   matchOddId?: number;
   bookMakerId?: number;
   isLive?: boolean;
+  liveDetails?: LiveBetDetails;
+  unavailable?: boolean;
+  oddsChanged?: boolean;
+  liveQuote?: { feedOdds: number; odds: number };
 };
 
 /** A submitted bet ("receipt") shown on the My Bets pages. */
@@ -84,11 +93,14 @@ type BetSlipContextValue = {
 const BetSlipContext = createContext<BetSlipContextValue | null>(null);
 
 const STORAGE_KEY_SLIP = "smartbet_draft_slip";
+export const LIVE_BOOKING_UNAVAILABLE =
+  "Booking codes are unavailable for slips with live selections.";
 
 /** Provider mounted once in src/routes/__root.tsx around the whole app. */
 export function BetSlipProvider({ children }: { children: ReactNode }) {
-  const { balance, syncBalance, refresh: refreshWallet } = useWalletContext();
-  const [selections, setSelections] = useState<Selection[]>([]);
+  const { balance, refresh: refreshWallet } = useWalletContext();
+  const [draft, setSelections] = useState<Selection[]>([]);
+  const [liveMatches, setLiveMatches] = useState(() => liveFeed.getMatches());
   const [stake, setStake] = useState(2000); // default stake in UGX
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -100,6 +112,16 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
     MaxStake: 50000000,
     MaxPayOut: 500000000,
   });
+  const hasLiveSelections = draft.some((selection) => selection.isLive);
+  const selections = useMemo(() => resolveLiveSelections(draft, liveMatches), [draft, liveMatches]);
+  const prices = selections
+    .map((selection) => (selection.unavailable ? null : selection.odds))
+    .join(",");
+
+  useEffect(() => {
+    if (hasLiveSelections) return liveFeed.subscribe(setLiveMatches);
+    return undefined;
+  }, [hasLiveSelections]);
 
   // Load online settings on mount
   useEffect(() => {
@@ -138,16 +160,16 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
   // History is read by the authenticated My Bets page; never cache another account's receipts here.
   useEffect(() => {
     setBookingCode(null);
-  }, [selections, stake]);
+  }, [draft, prices, stake]);
 
   // Sync draft slip to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_SLIP, JSON.stringify(selections));
+      localStorage.setItem(STORAGE_KEY_SLIP, JSON.stringify(draft));
     } catch {
       // Ignore storage errors
     }
-  }, [selections]);
+  }, [draft]);
 
   /**
    * Add/remove a selection. Tapping the same odds button again removes it;
@@ -198,19 +220,36 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
   /**
    * Build the official TicketPayload required by the SmartBet API.
    */
-  const buildTicketPayload = useCallback((): TicketPayload => {
-    return buildDevelopTicket(selections, stake);
-  }, [selections, stake]);
+  const prepareTicket = useCallback((): { payload: TicketPayload; submitted: Selection[] } => {
+    const submitted = resolveLiveSelections(draft, liveFeed.getMatches());
+    verifyLiveSelectionPrices(selections, submitted);
+    return { payload: buildDevelopTicket(submitted, stake), submitted };
+  }, [draft, selections, stake]);
+
+  const handleTicketError = useCallback((error: unknown, submitted: Selection[]) => {
+    if (
+      error instanceof ApiError &&
+      error.message === "OddsChanged" &&
+      submitted.some((s) => s.isLive)
+    ) {
+      setSelections((current) => applyLiveOddsChanges(current, submitted, error.details));
+      throw new Error(
+        "SmartBet reported changed odds. Review the updated slip before submitting again.",
+      );
+    }
+    throw error;
+  }, []);
 
   /**
    * Requests a real booking code from SmartBet.
    */
   const createBookingAsync = useCallback(async (): Promise<string> => {
     if (!selections.length) throw new Error("Bet slip is empty");
+    if (hasLiveSelections) throw new Error(LIVE_BOOKING_UNAVAILABLE);
 
+    const { payload } = prepareTicket();
     setLoading(true);
     try {
-      const payload = buildTicketPayload();
       const res = await smartBetApi.createBooking(payload);
       const code = res.bookingCode || res.BookingCode || res.code || res.Code;
       if (!res.success || !code)
@@ -220,7 +259,7 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [selections, buildTicketPayload]);
+  }, [selections, hasLiveSelections, prepareTicket]);
 
   /**
    * Accept the baseline OnlineClient acknowledgment and read receipts through My Bets.
@@ -236,7 +275,12 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
     if (balance !== null && stake > balance) throw new Error("Insufficient wallet balance.");
     setLoading(true);
     try {
-      const result = await smartBetApi.submitTicket(buildTicketPayload());
+      // The live service validates the posted set. The prematch service resolves its own set.
+      const setNo = hasLiveSelections ? await smartBetApi.getCurrentSetNumber() : undefined;
+      const { payload, submitted } = prepareTicket();
+      const result = await smartBetApi
+        .submitTicket(setNo === undefined ? payload : { ...payload, setNo })
+        .catch((error) => handleTicketError(error, submitted));
       if (result.success !== true) throw new Error("SmartBet did not confirm this ticket.");
       // OnlineClient success has no receipt ID. Clear the sold draft; do not fabricate a receipt.
       setSelections([]);
@@ -248,7 +292,17 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [selections, stake, settings, settingsReady, balance, buildTicketPayload, refreshWallet]);
+  }, [
+    selections,
+    stake,
+    settings,
+    settingsReady,
+    balance,
+    hasLiveSelections,
+    prepareTicket,
+    handleTicketError,
+    refreshWallet,
+  ]);
 
   /**
    * Retrieves a booking code from SmartBet and restores selections to slip.

@@ -1,7 +1,6 @@
 /**
  * routes/live.tsx — LIVE betting page.
- * Streams real-time in-play fixtures via Socket.IO (wss://socket.smbet.net)
- * with automatic fallback to HTTP games feed polling.
+ * Loads in-play fixtures from the live snapshot and streams subsequent updates.
  */
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
@@ -38,14 +37,14 @@ function LivePage() {
     if (isRefreshing) return;
     setIsRefreshing(true);
     setJustRefreshed(false);
-    await refresh();
-    setTimeout(() => {
-      setIsRefreshing(false);
+    const updated = await refresh();
+    setIsRefreshing(false);
+    if (updated) {
       setJustRefreshed(true);
       setTimeout(() => {
         setJustRefreshed(false);
       }, 2500);
-    }, 600);
+    }
   };
 
   return (
@@ -96,7 +95,9 @@ function LivePage() {
             </div>
           ) : live.length === 0 ? (
             <div className="p-8 text-center text-sm text-muted-foreground">
-              No in-play games active right now. Check back shortly!
+              {status === "error"
+                ? "Live updates are temporarily unavailable. Reconnecting…"
+                : "No in-play games active right now. Check back shortly!"}
             </div>
           ) : (
             live.map((m) => <MatchCard key={m.id} match={m} />)
