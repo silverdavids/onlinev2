@@ -16,6 +16,7 @@ import { Route as BookingCodeRouteImport } from './routes/booking-code'
 import { Route as CasinoRouteImport } from './routes/casino'
 import { Route as CrashRouteImport } from './routes/crash'
 import { Route as DepositRouteImport } from './routes/deposit'
+import { Route as FavoritesRouteImport } from './routes/favorites'
 import { Route as LiveRouteImport } from './routes/live'
 import { Route as SportsRouteImport } from './routes/sports'
 import { Route as TransactionsRouteImport } from './routes/transactions'
@@ -57,6 +58,11 @@ const CrashRoute = CrashRouteImport.update({
 const DepositRoute = DepositRouteImport.update({
   id: '/deposit',
   path: '/deposit',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FavoritesRoute = FavoritesRouteImport.update({
+  id: '/favorites',
+  path: '/favorites',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LiveRoute = LiveRouteImport.update({
@@ -103,6 +109,7 @@ export interface FileRoutesByFullPath {
   '/casino': typeof CasinoRoute
   '/crash': typeof CrashRoute
   '/deposit': typeof DepositRoute
+  '/favorites': typeof FavoritesRoute
   '/live': typeof LiveRoute
   '/sports': typeof SportsRoute
   '/transactions': typeof TransactionsRoute
@@ -119,6 +126,7 @@ export interface FileRoutesByTo {
   '/casino': typeof CasinoRoute
   '/crash': typeof CrashRoute
   '/deposit': typeof DepositRoute
+  '/favorites': typeof FavoritesRoute
   '/live': typeof LiveRoute
   '/sports': typeof SportsRoute
   '/transactions': typeof TransactionsRoute
@@ -136,6 +144,7 @@ export interface FileRoutesById {
   '/casino': typeof CasinoRoute
   '/crash': typeof CrashRoute
   '/deposit': typeof DepositRoute
+  '/favorites': typeof FavoritesRoute
   '/live': typeof LiveRoute
   '/sports': typeof SportsRoute
   '/transactions': typeof TransactionsRoute
@@ -154,6 +163,7 @@ export interface FileRouteTypes {
     | '/casino'
     | '/crash'
     | '/deposit'
+    | '/favorites'
     | '/live'
     | '/sports'
     | '/transactions'
@@ -170,6 +180,7 @@ export interface FileRouteTypes {
     | '/casino'
     | '/crash'
     | '/deposit'
+    | '/favorites'
     | '/live'
     | '/sports'
     | '/transactions'
@@ -186,6 +197,7 @@ export interface FileRouteTypes {
     | '/casino'
     | '/crash'
     | '/deposit'
+    | '/favorites'
     | '/live'
     | '/sports'
     | '/transactions'
@@ -203,6 +215,7 @@ export interface RootRouteChildren {
   CasinoRoute: typeof CasinoRoute
   CrashRoute: typeof CrashRoute
   DepositRoute: typeof DepositRoute
+  FavoritesRoute: typeof FavoritesRoute
   LiveRoute: typeof LiveRoute
   SportsRoute: typeof SportsRoute
   TransactionsRoute: typeof TransactionsRoute
@@ -261,6 +274,13 @@ declare module '@tanstack/react-router' {
       path: '/deposit'
       fullPath: '/deposit'
       preLoaderRoute: typeof DepositRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/favorites': {
+      id: '/favorites'
+      path: '/favorites'
+      fullPath: '/favorites'
+      preLoaderRoute: typeof FavoritesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/live': {
@@ -323,6 +343,7 @@ const rootRouteChildren: RootRouteChildren = {
   CasinoRoute: CasinoRoute,
   CrashRoute: CrashRoute,
   DepositRoute: DepositRoute,
+  FavoritesRoute: FavoritesRoute,
   LiveRoute: LiveRoute,
   SportsRoute: SportsRoute,
   TransactionsRoute: TransactionsRoute,

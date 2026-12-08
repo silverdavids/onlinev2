@@ -17,11 +17,13 @@ import {
   RotateCw,
   ArrowRight,
   ShieldCheck,
+  Lock,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { formatUgx } from "@/lib/betting-data";
+import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
 import { ApiError, smartBetApi } from "@/lib/api-smartbet";
 import { usePaymentPoller } from "@/hooks/use-payment-poller";
@@ -76,8 +78,37 @@ const methods = [
 const quickAmounts = [2000, 5000, 10000, 20000, 50000, 100000];
 
 function DepositPage() {
-  const router = useRouter();
+  const { user, isAuthenticated, loading } = useAuth();
   const { reference } = Route.useSearch();
+  if (loading || !isAuthenticated || !user) {
+    return (
+      <main className="mx-auto max-w-md px-3 py-6">
+        <h1 className="mb-4 font-display text-2xl font-bold uppercase tracking-wide">Deposit</h1>
+        <section className="space-y-3 rounded-xl border border-border bg-card p-5 text-center">
+          {loading ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading your account?
+            </p>
+          ) : (
+            <>
+              <Lock className="mx-auto h-5 w-5 text-accent" />
+              <p className="text-sm font-semibold">Sign in to deposit</p>
+              <Button asChild>
+                <Link to="/auth" search={{ tab: "login" }}>
+                  Sign in
+                </Link>
+              </Button>
+            </>
+          )}
+        </section>
+      </main>
+    );
+  }
+  return <DepositPageContent key={user.id} reference={reference} />;
+}
+
+function DepositPageContent({ reference }: { reference: string | undefined }) {
+  const router = useRouter();
   const { balance, bonusBalance, phoneNumber, loading, refresh, syncBalance } = useWallet();
   const [method, setMethod] = useState("mtn");
   const [phone, setPhone] = useState("");
@@ -91,6 +122,11 @@ function DepositPage() {
   );
   const [voucherCode, setVoucherCode] = useState("");
   const [redeemingVoucher, setRedeemingVoucher] = useState(false);
+  const [voucherResult, setVoucherResult] = useState<{
+    code: string;
+    amount: number;
+    balance: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!phoneEdited && phoneNumber) {
@@ -133,6 +169,7 @@ function DepositPage() {
   async function resetDeposit() {
     await router.navigate({ to: "/deposit", search: {}, replace: true });
     poller.reset();
+    setVoucherResult(null);
     setDepositCheck("checking");
   }
 
@@ -158,6 +195,7 @@ function DepositPage() {
         res?.message ||
           `Voucher redeemed successfully! ${formatUgx(credited)} added to your wallet.`,
       );
+      setVoucherResult({ code: cleanCode, amount: credited, balance: updatedBal });
       setVoucherCode("");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Voucher redemption failed");
@@ -206,7 +244,7 @@ function DepositPage() {
 
   return (
     <main className="mx-auto max-w-md px-3 py-6">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold uppercase tracking-wide">Deposit</h1>
           <p className="text-xs text-muted-foreground">
@@ -215,7 +253,7 @@ function DepositPage() {
               {loading || balance === null ? "—" : formatUgx(balance)}
             </span>
             {bonusBalance !== null && bonusBalance > 0 && (
-              <span className="ml-2 text-accent font-semibold">
+              <span className="ml-2 font-semibold text-accent">
                 · Bonus {formatUgx(bonusBalance)}
               </span>
             )}
@@ -223,7 +261,7 @@ function DepositPage() {
         </div>
         <Link
           to="/transactions"
-          className="text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex h-8 items-center rounded-md border border-border bg-card px-3 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
         >
           History
         </Link>
@@ -257,7 +295,7 @@ function DepositPage() {
             </p>
           </div>
 
-          <div className="rounded-lg border border-border bg-secondary/50 p-3 text-left space-y-2">
+          <div className="rounded-lg border border-border bg-secondary/50 p-3 text-left space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">Amount</span>
               <span className="font-bold tabular-nums text-foreground">
@@ -349,6 +387,28 @@ function DepositPage() {
             </Button>
           </div>
         </section>
+      ) : voucherResult ? (
+        <section className="space-y-4 rounded-xl border border-accent/40 bg-card p-5 text-center shadow-[var(--shadow-card)]">
+          <CheckCircle2 className="mx-auto h-10 w-10 text-accent" />
+          <h2 className="font-display text-lg font-bold">Voucher redeemed</h2>
+          <dl className="space-y-2 rounded-lg bg-secondary/50 p-3 text-left text-xs">
+            <div className="flex justify-between gap-2">
+              <dt>Voucher</dt>
+              <dd className="font-mono font-semibold">{voucherResult.code}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>Credited</dt>
+              <dd className="font-semibold">{formatUgx(voucherResult.amount)}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>New balance</dt>
+              <dd className="font-semibold">{formatUgx(voucherResult.balance)}</dd>
+            </div>
+          </dl>
+          <Button type="button" variant="outline" onClick={resetDeposit} className="w-full">
+            Make another deposit
+          </Button>
+        </section>
       ) : poller.status === "failed" ? (
         /* ─────────────────────────────────────────────────────────────────────────────
            STATE 3: PROVIDER FAILURE
@@ -378,6 +438,7 @@ function DepositPage() {
                 key={m.id}
                 type="button"
                 onClick={() => setMethod(m.id)}
+                aria-pressed={method === m.id}
                 className={`flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
                   method === m.id
                     ? "border-accent bg-accent/10"

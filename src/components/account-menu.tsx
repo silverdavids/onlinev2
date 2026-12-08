@@ -17,6 +17,7 @@ import {
   LogOut,
   Receipt,
   Settings,
+  Star,
   Ticket,
   UserRound,
   Wallet,
@@ -34,6 +35,7 @@ import { toast } from "sonner";
 const guestLinks = [{ to: "/auth" as const, label: "Sign in / Register", icon: LogIn }];
 
 const authLinks = [
+  { to: "/favorites" as const, label: "My Favorites", icon: Star },
   { to: "/deposit" as const, label: "Deposit", icon: ArrowDownToLine },
   { to: "/withdraw" as const, label: "Withdraw", icon: ArrowUpFromLine },
   { to: "/my-bets" as const, label: "My bets", icon: Receipt },
@@ -72,7 +74,8 @@ export function AccountMenu() {
 
   const links = isAuthenticated ? authLinks : guestLinks;
   const effectiveBonusBalance = bonusBalance;
-  const activeBonuses = bonuses?.wallets.filter((bonus) => bonus.status.toLowerCase() === "active") ?? [];
+  const activeBonuses =
+    bonuses?.wallets.filter((bonus) => bonus.status.toLowerCase() === "active") ?? [];
   const bonusTransactions = bonuses?.transactions ?? [];
 
   return (
@@ -105,7 +108,10 @@ export function AccountMenu() {
                 {authLoading || walletLoading || balance === null ? "—" : formatUgx(balance)}
               </p>
               <p className="mt-0.5 text-xs font-semibold tabular-nums opacity-90">
-                Bonus: {authLoading || walletLoading || effectiveBonusBalance === null ? "—" : formatUgx(effectiveBonusBalance)}
+                Bonus:{" "}
+                {authLoading || walletLoading || effectiveBonusBalance === null
+                  ? "—"
+                  : formatUgx(effectiveBonusBalance)}
               </p>
               {isAuthenticated && (user?.username || user?.email) && (
                 <p className="mt-1 truncate text-xs opacity-80">{user.username || user.email}</p>
@@ -255,14 +261,16 @@ export function AccountMenu() {
                         className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2 text-xs"
                       >
                         <div className="min-w-0 pr-2">
-                          <p className="truncate font-semibold text-foreground">{tx.description || tx.transactionType}</p>
+                          <p className="truncate font-semibold text-foreground">
+                            {tx.description || tx.transactionType}
+                          </p>
                           <p className="text-[11px] text-muted-foreground">
                             {tx.transactionType} · {new Date(tx.createdAt).toLocaleString()}
                           </p>
                         </div>
                         <span
                           className={`shrink-0 font-bold tabular-nums ${
-                          tx.amount >= 0 ? "text-emerald-400" : "text-rose-400"
+                            tx.amount >= 0 ? "text-emerald-400" : "text-rose-400"
                           }`}
                         >
                           {tx.amount >= 0 ? "+" : ""}

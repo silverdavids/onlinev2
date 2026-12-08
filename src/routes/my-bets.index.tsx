@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
 import { createRequestEpoch } from "@/lib/request-epoch";
 import { useRef } from "react";
@@ -10,7 +11,7 @@ import { useRef } from "react";
  */
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState, useCallback } from "react";
-import { ChevronRight, Receipt, RotateCw } from "lucide-react";
+import { ChevronRight, Lock, Receipt, RotateCw } from "lucide-react";
 import type { PlacedBet } from "@/lib/betslip";
 import { formatUgx } from "@/lib/betting-data";
 import { smartBetApi } from "@/lib/api-smartbet";
@@ -48,25 +49,25 @@ const filters = [
 ] as const;
 
 function MyBets() {
-  const { user } = useAuth();
+  const { user, isAuthenticated, loading: authLoading } = useAuth();
   const userId = user?.id;
   const requests = useRef(createRequestEpoch());
   const [filter, setFilter] = useState<"open" | "settled">("open");
-  const [remoteBets, setRemoteBets] = useState<PlacedBet[]>([]);
+  const [remoteBets, setRemoteBets] = useState<{ userId: string; bets: PlacedBet[] } | null>(null);
   const [loading, setLoading] = useState(false);
 
   const loadRemoteBets = useCallback(async () => {
     const request = requests.current.next();
-    setRemoteBets([]);
+    setRemoteBets(null);
     setLoading(false);
     if (!userId) return;
     setLoading(true);
     try {
       // Fetch history only from the SmartBet backend.
       const rows = await smartBetApi.getMyBets();
-      if (requests.current.isCurrent(request)) setRemoteBets(rows);
-    } catch (err) {
-      if (requests.current.isCurrent(request)) setRemoteBets([]);
+      if (requests.current.isCurrent(request)) setRemoteBets({ userId, bets: rows });
+    } catch {
+      if (requests.current.isCurrent(request)) setRemoteBets(null);
     } finally {
       if (requests.current.isCurrent(request)) setLoading(false);
     }
@@ -78,9 +79,9 @@ function MyBets() {
     return () => epoch.invalidate();
   }, [loadRemoteBets]);
 
-  const combinedBets = remoteBets;
-
-  const visible = combinedBets.filter((b) =>
+  const accountBets = remoteBets?.userId === userId ? (remoteBets?.bets ?? []) : [];
+  const isBusy = authLoading || loading;
+  const visible = accountBets.filter((b) =>
     filter === "open" ? b.status === "open" : b.status !== "open",
   );
 
@@ -88,91 +89,120 @@ function MyBets() {
     <main className="mx-auto max-w-3xl px-3 py-4">
       <div className="mb-3 flex items-center justify-between">
         <h1 className="font-display text-xl font-bold uppercase tracking-wide">My bets</h1>
-        <button
-          type="button"
-          onClick={loadRemoteBets}
-          disabled={loading}
-          aria-label="Refresh bets"
-          className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-        >
-          <RotateCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
+        {isAuthenticated ? (
+          <button
+            type="button"
+            onClick={loadRemoteBets}
+            disabled={isBusy}
+            aria-label="Refresh bets"
+            className="rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <RotateCw className={`h-4 w-4 ${isBusy ? "animate-spin" : ""}`} />
+          </button>
+        ) : null}
       </div>
 
-      <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-secondary p-1">
-        {filters.map((f) => {
-          const count = combinedBets.filter((b) =>
-            f.id === "open" ? b.status === "open" : b.status !== "open",
-          ).length;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-bold uppercase tracking-wide transition-colors ${
-                filter === f.id
-                  ? "bg-odds-active text-odds-active-foreground"
-                  : "text-secondary-foreground"
-              }`}
-            >
-              <span>{f.label}</span>
-              <span
-                className={`rounded px-1.5 py-0.2 text-[10px] font-mono tabular-nums ${
-                  filter === f.id
-                    ? "bg-black/20 text-odds-active-foreground"
-                    : "bg-muted text-muted-foreground"
-                }`}
-              >
-                {count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {visible.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-12 text-center">
-          <Receipt className="h-8 w-8 text-muted-foreground" />
-          <p className="text-sm font-semibold">No {filter} bets</p>
-          <p className="text-xs text-muted-foreground">Your receipts will show up here.</p>
-        </div>
+      {!authLoading && !isAuthenticated ? (
+        <section className="flex flex-col items-center gap-3 rounded-lg border border-border bg-card px-6 py-10 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-accent/15 text-accent">
+            <Lock className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-semibold">Sign in to view your bets</p>
+            <p className="text-xs text-muted-foreground">
+              Your open tickets and settled bet history appear here once signed in.
+            </p>
+          </div>
+          <Button asChild size="sm" className="bg-accent text-accent-foreground hover:opacity-90">
+            <Link to="/auth">Sign in / Register</Link>
+          </Button>
+        </section>
       ) : (
-        <div className="space-y-2">
-          {visible.map((bet) => (
-            <Link
-              key={bet.id}
-              to="/my-bets/$betId"
-              params={{ betId: bet.id }}
-              className="flex items-center gap-3 rounded-lg border border-border bg-card px-3 py-3 transition-colors hover:bg-muted"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold">{bet.code}</span>
+        <>
+          <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-secondary p-1">
+            {filters.map((f) => {
+              const count = accountBets.filter((b) =>
+                f.id === "open" ? b.status === "open" : b.status !== "open",
+              ).length;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-bold uppercase tracking-wide transition-colors ${
+                    filter === f.id
+                      ? "bg-odds-active text-odds-active-foreground"
+                      : "text-secondary-foreground"
+                  }`}
+                >
+                  <span>{f.label}</span>
                   <span
-                    className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                      statusStyles[bet.status] || statusStyles["open"]
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                      filter === f.id
+                        ? "bg-black/20 text-odds-active-foreground"
+                        : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {bet.status}
+                    {count}
                   </span>
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {bet.selections.length > 0 ? `${bet.selections.length} selections · ` : ""}
-                  {bet.placedAt ? new Date(bet.placedAt).toLocaleString() : ""}
-                </p>
-              </div>
+                </button>
+              );
+            })}
+          </div>
 
-              <div className="text-right">
-                <p className="text-[11px] text-muted-foreground">Stake {formatUgx(bet.stake)}</p>
-                <p className="font-mono text-sm font-bold tabular-nums text-foreground">
-                  {formatUgx(bet.potential)}
-                </p>
-              </div>
+          {isBusy && accountBets.length === 0 ? (
+            <div className="rounded-lg border border-border bg-card px-6 py-12 text-center text-sm text-muted-foreground">
+              Loading bet history…
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-12 text-center">
+              <Receipt className="h-8 w-8 text-muted-foreground" />
+              <p className="text-sm font-semibold">No {filter} bets</p>
+              <p className="text-xs text-muted-foreground">
+                Bets you place will appear here from your account history.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {visible.map((bet) => (
+                <Link
+                  key={bet.id}
+                  to="/my-bets/$betId"
+                  params={{ betId: bet.id }}
+                  className="flex items-center gap-3 rounded-lg border border-border bg-card px-3 py-3 transition-colors hover:bg-muted"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold">{bet.code}</span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          statusStyles[bet.status] || statusStyles["open"]
+                        }`}
+                      >
+                        {bet.status}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {bet.selections.length > 0 ? `${bet.selections.length} selections · ` : ""}
+                      {bet.placedAt}
+                    </p>
+                  </div>
 
-              <ChevronRight className="h-4 w-4 text-muted-foreground" />
-            </Link>
-          ))}
-        </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-muted-foreground">
+                      Stake {formatUgx(bet.stake)}
+                    </p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-foreground">
+                      {formatUgx(bet.potential)}
+                    </p>
+                  </div>
+
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </Link>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </main>
   );

@@ -12,6 +12,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   ShieldCheck,
+  Lock,
   CheckCircle2,
   Copy,
   Printer,
@@ -23,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { formatUgx } from "@/lib/betting-data";
+import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
 import { ApiError, smartBetApi } from "@/lib/api-smartbet";
 
@@ -69,6 +71,35 @@ const methods = [
 const quickWithdrawAmounts = [5000, 10000, 20000, 50000, 100000];
 
 function WithdrawPage() {
+  const { user, isAuthenticated, loading } = useAuth();
+  if (loading || !isAuthenticated || !user) {
+    return (
+      <main className="mx-auto max-w-md px-3 py-6">
+        <h1 className="mb-4 font-display text-2xl font-bold uppercase tracking-wide">Withdraw</h1>
+        <section className="space-y-3 rounded-xl border border-border bg-card p-5 text-center">
+          {loading ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading your account?
+            </p>
+          ) : (
+            <>
+              <Lock className="mx-auto h-5 w-5 text-accent" />
+              <p className="text-sm font-semibold">Sign in to withdraw</p>
+              <Button asChild>
+                <Link to="/auth" search={{ tab: "login" }}>
+                  Sign in
+                </Link>
+              </Button>
+            </>
+          )}
+        </section>
+      </main>
+    );
+  }
+  return <WithdrawPageContent key={user.id} />;
+}
+
+function WithdrawPageContent() {
   const router = useRouter();
   const { balance, phoneNumber, loading, refresh, syncBalance } = useWallet();
   const [method, setMethod] = useState("mtn");
@@ -78,7 +109,11 @@ function WithdrawPage() {
   const [pending, setPending] = useState(false);
 
   // OTP Challenge state
-  const [otpChallenge, setOtpChallenge] = useState<{ challengeId: string } | null>(null);
+  const [otpChallenge, setOtpChallenge] = useState<{
+    challengeId: string;
+    phone: string;
+    amount: number;
+  } | null>(null);
   const [otpCode, setOtpCode] = useState("");
   const [otpTimer, setOtpTimer] = useState(60);
 
@@ -144,7 +179,7 @@ function WithdrawPage() {
       setCompletedPayout({
         txId,
         amount: res.amount,
-        phone,
+        phone: otpChallenge.phone,
         isPending: remoteStatus !== "SUCCESSFUL",
       });
       setOtpChallenge(null);
@@ -204,7 +239,7 @@ function WithdrawPage() {
       const remoteStatus = String(res.status || res.Status || "").toUpperCase();
 
       if (remoteStatus === "OTP" && res.challengeId) {
-        setOtpChallenge({ challengeId: res.challengeId });
+        setOtpChallenge({ challengeId: res.challengeId, phone, amount });
         setOtpCode("");
         setOtpTimer(60);
         toast.info(res.message || "SMS security code sent to your mobile money number.");
@@ -246,7 +281,7 @@ function WithdrawPage() {
 
   return (
     <main className="mx-auto max-w-md px-3 py-6">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold uppercase tracking-wide">Withdraw</h1>
           <p className="text-xs text-muted-foreground">
@@ -258,7 +293,7 @@ function WithdrawPage() {
         </div>
         <Link
           to="/transactions"
-          className="text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex h-8 items-center rounded-md border border-border bg-card px-3 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
         >
           History
         </Link>
@@ -296,7 +331,7 @@ function WithdrawPage() {
                   navigator.clipboard?.writeText(branchVoucher.code);
                   toast.success("Voucher code copied");
                 }}
-                className="text-xs"
+                className="text-xs font-semibold"
               >
                 <Copy className="mr-1 h-3.5 w-3.5" /> Copy Code
               </Button>
@@ -305,7 +340,7 @@ function WithdrawPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => window.print()}
-                className="text-xs"
+                className="text-xs font-semibold"
               >
                 <Printer className="mr-1 h-3.5 w-3.5" /> Print Voucher
               </Button>
@@ -344,8 +379,12 @@ function WithdrawPage() {
         /* ─────────────────────────────────────────────────────────────────────────────
            STATE 2: MOBILE MONEY PAYOUT COMPLETED / PENDING
            ───────────────────────────────────────────────────────────────────────────── */
-        <section className="space-y-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-500">
+        <section
+          className={`space-y-4 rounded-xl border p-6 text-center ${completedPayout.isPending ? "border-amber-500/30 bg-amber-500/10" : "border-emerald-500/30 bg-emerald-500/10"}`}
+        >
+          <div
+            className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full ${completedPayout.isPending ? "bg-amber-500/20 text-amber-500" : "bg-emerald-500/20 text-emerald-500"}`}
+          >
             {completedPayout.isPending ? (
               <Clock className="h-8 w-8" />
             ) : (
@@ -415,7 +454,7 @@ function WithdrawPage() {
             <div>
               <h2 className="font-display text-sm font-bold uppercase">Security Verification</h2>
               <p className="text-[11px] text-muted-foreground">
-                Enter the 6-digit SMS code sent to {phone}.
+                Enter the 6-digit SMS code sent to {otpChallenge.phone}.
               </p>
             </div>
           </div>
@@ -423,11 +462,13 @@ function WithdrawPage() {
           <div className="rounded-lg border border-border bg-secondary/30 p-3 text-xs space-y-1">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Withdrawal Amount</span>
-              <span className="font-bold tabular-nums text-foreground">{formatUgx(amount)}</span>
+              <span className="font-bold tabular-nums text-foreground">
+                {formatUgx(otpChallenge.amount)}
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Destination</span>
-              <span className="font-mono text-foreground">{phone}</span>
+              <span className="font-mono text-foreground">{otpChallenge.phone}</span>
             </div>
           </div>
 
@@ -495,6 +536,7 @@ function WithdrawPage() {
                 key={m.id}
                 type="button"
                 onClick={() => setMethod(m.id)}
+                aria-pressed={method === m.id}
                 className={`flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
                   method === m.id
                     ? "border-accent bg-accent/10"

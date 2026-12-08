@@ -15,15 +15,19 @@ import {
   Layers,
   Radio,
   Sparkles,
+  Star,
   Volleyball,
   Trophy,
   Users,
 } from "lucide-react";
 import { casinoGames } from "@/lib/casino-data";
-import { flagFor, formatUgx, matches } from "@/lib/betting-data";
+import { flagFor, formatUgx, type Match } from "@/lib/betting-data";
 import { MatchCard } from "@/components/match-card";
 import { BetSlip } from "@/components/bet-slip";
 import { useBetSlip } from "@/lib/betslip";
+import { selectionFromOutcome } from "@/lib/live-bet-slip";
+import { useAuth } from "@/hooks/use-auth";
+import { useFavorites } from "@/lib/favorites";
 import { usePrematchGames } from "@/hooks/use-prematch-games";
 import { useLiveGames } from "@/hooks/use-live-games";
 
@@ -87,9 +91,12 @@ const topLeagues = [
   { name: "Uganda Premier League", country: "Uganda" },
 ];
 
-function useCombos(activeMatches: typeof matches) {
-  const pool = activeMatches.length > 0 ? activeMatches : matches;
-  const popular = pool.filter((m) => m.popular);
+function buildCombos(activeMatches: Match[]) {
+  const pool = activeMatches.filter((match) => {
+    const firstOutcome = match.markets[0]?.outcomes[0];
+    return firstOutcome && firstOutcome.odds > 0 && !firstOutcome.locked;
+  });
+  const popular = pool.filter((m) => m.popular && m.markets.length > 0);
   const basePool = popular.length >= 3 ? popular : pool;
 
   return [
@@ -185,7 +192,7 @@ function SectionHead({
 }: {
   title: string;
   icon: typeof Flame;
-  to?: "/sports" | "/live" | "/casino" | "/aviator" | "/crash";
+  to?: "/sports" | "/live" | "/casino" | "/aviator" | "/crash" | "/favorites";
 }) {
   return (
     <div className="flex items-center justify-between px-3 md:px-0">
@@ -202,9 +209,8 @@ function SectionHead({
   );
 }
 
-function SportsGamesSection({ feedMatches }: { feedMatches: typeof matches }) {
-  const activePool = feedMatches.length > 0 ? feedMatches : matches;
-  const sportMatches = [...activePool]
+function SportsGamesSection({ feedMatches }: { feedMatches: Match[] }) {
+  const sportMatches = [...feedMatches]
     .sort((a, b) => Number(b.sport === "Football") - Number(a.sport === "Football"))
     .sort((a, b) => Number(b.popular) - Number(a.popular));
   const shown = sportMatches.slice(0, 10);
@@ -217,6 +223,9 @@ function SportsGamesSection({ feedMatches }: { feedMatches: typeof matches }) {
         {shown.map((m) => (
           <MatchCard key={m.id} match={m} />
         ))}
+        {totalGames === 0 && (
+          <p className="p-3 text-xs text-muted-foreground">No upcoming games are available.</p>
+        )}
         {totalGames > 0 && (
           <div className="flex justify-center border-t border-border/60 bg-muted/20 p-2.5">
             <Link
@@ -233,14 +242,83 @@ function SportsGamesSection({ feedMatches }: { feedMatches: typeof matches }) {
   );
 }
 
+function MyFavoritesSection({
+  feedMatches,
+  liveMatches,
+}: {
+  feedMatches: Match[];
+  liveMatches: Match[];
+}) {
+  const { isAuthenticated } = useAuth();
+  const { favoriteMatches, favoriteLeagues, totalCount } = useFavorites();
+
+  if (!isAuthenticated || totalCount === 0) return null;
+
+  // Resolve pinned matches prioritizing live feed first
+  const activeMap = new Map<string, Match>();
+  for (const m of feedMatches) {
+    activeMap.set(m.id, m);
+  }
+  for (const m of liveMatches) {
+    activeMap.set(m.id, m);
+  }
+
+  const resolvedMatches = favoriteMatches
+    .map((f) => activeMap.get(f.matchId))
+    .filter((m): m is Match => Boolean(m))
+    .sort((a, b) => Number(Boolean(b.live)) - Number(Boolean(a.live)));
+
+  return (
+    <div className="space-y-3">
+      <SectionHead title="My Favorites" icon={Star} to="/favorites" />
+
+      <div className="space-y-2.5">
+        {favoriteLeagues.length > 0 && (
+          <div className="no-scrollbar flex gap-2 overflow-x-auto px-3 md:px-0">
+            {favoriteLeagues.map((l) => (
+              <Link
+                key={l.key}
+                to="/sports"
+                search={{ league: l.league, country: l.country }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-accent/40 bg-card px-3 py-1.5 text-xs font-semibold text-card-foreground transition-colors hover:border-accent hover:bg-muted/60"
+              >
+                <Star className="h-3 w-3 fill-accent text-accent" />
+                <span className="text-sm leading-none">{flagFor(l.country)}</span>
+                <span>{l.league}</span>
+              </Link>
+            ))}
+          </div>
+        )}
+
+        <section className="overflow-hidden bg-card md:rounded-md md:border md:border-border md:shadow-[var(--shadow-card)]">
+          {resolvedMatches.slice(0, 4).map((m) => (
+            <MatchCard key={m.id} match={m} />
+          ))}
+          <div className="flex justify-center border-t border-border/60 bg-muted/20 p-2.5">
+            <Link
+              to="/favorites"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-accent transition-colors hover:text-accent/80 hover:underline"
+            >
+              <span>Open My Favorites</span>
+              <span className="font-mono">({totalCount})</span>
+            </Link>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 function HomePage() {
   const { matches: feedMatches } = usePrematchGames();
   const { matches: liveMatches } = useLiveGames();
-  const combos = useCombos(feedMatches);
+  const liveIds = new Set(liveMatches.map((match) => match.id));
+  const upcoming = feedMatches.filter((match) => !liveIds.has(match.id));
+  const combos = buildCombos(upcoming);
   const { toggle, has } = useBetSlip();
-  const featured = (feedMatches.length ? feedMatches : matches)
-    .filter((m) => m.popular)
-    .slice(0, 4);
+  const { isLeagueFavorited, toggleFavoriteLeague, isMatchFavorited, toggleFavoriteMatch } =
+    useFavorites();
+  const featured = upcoming.filter((m) => m.popular && m.markets.length > 0).slice(0, 4);
   const liveNow = liveMatches.slice(0, 3);
   const topGames = [...casinoGames].sort((a, b) => b.popularity - a.popularity).slice(0, 8);
 
@@ -250,18 +328,45 @@ function HomePage() {
         <div className="space-y-3">
           <SectionHead title="Top leagues" icon={Trophy} to="/sports" />
           <div className="no-scrollbar flex gap-2 overflow-x-auto px-3 md:px-0">
-            {topLeagues.map((l) => (
-              <Link
-                key={l.name}
-                to="/sports"
-                className="inline-flex shrink-0 items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-card-foreground transition-all hover:border-accent/60 hover:bg-muted/60"
-              >
-                <span className="text-sm leading-none">{flagFor(l.country)}</span>
-                <span>{l.name}</span>
-              </Link>
-            ))}
+            {topLeagues.map((l) => {
+              const pinned = isLeagueFavorited(l.name, l.country);
+              return (
+                <div
+                  key={`${l.country}-${l.name}`}
+                  className="inline-flex shrink-0 items-center rounded-full border border-border bg-card text-xs font-semibold text-card-foreground transition-all hover:border-accent/60 hover:bg-muted/60"
+                >
+                  <Link
+                    to="/sports"
+                    search={{ league: l.name, country: l.country }}
+                    className="inline-flex items-center gap-2 py-1.5 pl-3.5 pr-1.5"
+                  >
+                    <span className="text-sm leading-none">{flagFor(l.country)}</span>
+                    <span>{l.name}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleFavoriteLeague({
+                        league: l.name,
+                        country: l.country,
+                        sport: "Football",
+                      })
+                    }
+                    aria-label={pinned ? `Unpin ${l.name}` : `Pin ${l.name} to favorites`}
+                    aria-pressed={pinned}
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-full pr-1 transition-colors ${
+                      pinned ? "text-accent" : "text-muted-foreground/60 hover:text-foreground"
+                    }`}
+                  >
+                    <Star className={`h-3 w-3 ${pinned ? "fill-current" : ""}`} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
+
+        <MyFavoritesSection feedMatches={feedMatches} liveMatches={liveMatches} />
 
         {liveNow.length > 0 && (
           <div className="space-y-3">
@@ -283,174 +388,189 @@ function HomePage() {
           </div>
         )}
 
-        <div className="space-y-3">
-          <SectionHead title="Big games" icon={Flame} to="/sports" />
-          <div className="no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:px-0">
-            {featured.map((m) => {
-              const market = m.markets.find((k) => k.id === "1x2") ?? m.markets[0]!;
-              const labels = ["W1", "X", "W2"];
-              return (
-                <div
-                  key={m.id}
-                  className="w-[19rem] shrink-0 snap-start overflow-hidden rounded-lg border border-border p-3.5 shadow-[var(--shadow-card)]"
-                  style={{
-                    background:
-                      "linear-gradient(150deg, color-mix(in oklab, var(--color-card) 92%, #0b2740) 0%, var(--color-card) 55%, color-mix(in oklab, var(--color-card) 88%, #0b2740) 100%)",
-                  }}
-                >
-                  <Link
-                    to="/match/$matchId"
-                    params={{ matchId: m.id }}
-                    className="flex items-center gap-2 border-b border-border/70 pb-2.5"
+        {featured.length > 0 && (
+          <div className="space-y-3">
+            <SectionHead title="Big games" icon={Flame} to="/sports" />
+            <div className="no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-1 md:px-0">
+              {featured.map((m) => {
+                const market = m.markets.find((k) => k.id === "1x2") ?? m.markets[0]!;
+                const labels = ["W1", "X", "W2"];
+                const pinned = isMatchFavorited(m.id);
+                return (
+                  <div
+                    key={m.id}
+                    className="w-[19rem] shrink-0 snap-start overflow-hidden rounded-lg border border-border p-3.5 shadow-[var(--shadow-card)]"
+                    style={{
+                      background:
+                        "linear-gradient(150deg, color-mix(in oklab, var(--color-card) 92%, #0b2740) 0%, var(--color-card) 55%, color-mix(in oklab, var(--color-card) 88%, #0b2740) 100%)",
+                    }}
                   >
-                    <span className="text-base leading-none">⚽</span>
-                    <span className="text-sm leading-none">{flagFor(m.country)}</span>
-                    <span className="truncate text-xs font-semibold text-muted-foreground">
-                      {m.league}
-                    </span>
-                  </Link>
+                    <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2.5">
+                      <Link
+                        to="/match/$matchId"
+                        params={{ matchId: m.id }}
+                        className="flex min-w-0 flex-1 items-center gap-2"
+                      >
+                        <span className="text-base leading-none">⚽</span>
+                        <span className="text-sm leading-none">{flagFor(m.country)}</span>
+                        <span className="truncate text-xs font-semibold text-muted-foreground">
+                          {m.league}
+                        </span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => toggleFavoriteMatch(m)}
+                        aria-label={
+                          pinned
+                            ? `Unpin ${m.home} v ${m.away}`
+                            : `Pin ${m.home} v ${m.away} to favorites`
+                        }
+                        aria-pressed={pinned}
+                        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors ${
+                          pinned
+                            ? "text-accent"
+                            : "text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                        }`}
+                      >
+                        <Star className={`h-3.5 w-3.5 ${pinned ? "fill-current" : ""}`} />
+                      </button>
+                    </div>
 
-                  <div className="grid grid-cols-3 items-center gap-2 py-3.5">
-                    <p className="truncate text-center text-xs font-bold text-card-foreground">
-                      {m.home}
-                    </p>
-                    <p className="text-center text-[11px] font-semibold leading-tight text-muted-foreground">
-                      {m.startsAt}
-                    </p>
-                    <p className="truncate text-center text-xs font-bold text-card-foreground">
-                      {m.away}
-                    </p>
-                  </div>
+                    <div className="grid grid-cols-3 items-center gap-2 py-3.5">
+                      <p className="truncate text-center text-xs font-bold text-card-foreground">
+                        {m.home}
+                      </p>
+                      <p className="text-center text-[11px] font-semibold leading-tight text-muted-foreground">
+                        {m.startsAt}
+                      </p>
+                      <p className="truncate text-center text-xs font-bold text-card-foreground">
+                        {m.away}
+                      </p>
+                    </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    {market.outcomes.slice(0, 3).map((o, idx) => {
-                      const id = `${m.id}-${market.id}-${o.id}`;
-                      const active = has(id);
-                      return (
-                        <button
-                          key={o.id}
-                          type="button"
-                          onClick={() =>
-                            toggle({
-                              id,
-                              matchId: m.id,
-                              match: `${m.home} v ${m.away}`,
-                              market: market.name,
-                              pick: o.label,
-                              odds: o.odds,
-                            })
-                          }
-                          className={`flex h-12 flex-col items-center justify-center rounded-md text-[10px] font-semibold transition-colors ${
-                            active
-                              ? "bg-odds-active text-odds-active-foreground"
-                              : "bg-odds text-odds-foreground hover:bg-odds-hover"
-                          }`}
-                        >
-                          <span className="opacity-70">{labels[idx] ?? o.label}</span>
-                          <span className="text-sm font-bold tabular-nums">
-                            {o.odds.toFixed(2)}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    <div className="grid grid-cols-3 gap-2">
+                      {market.outcomes.slice(0, 3).map((o, idx) => {
+                        const id = `${m.id}-${market.id}-${o.id}`;
+                        const active = has(id);
+                        return (
+                          <button
+                            key={o.id}
+                            type="button"
+                            disabled={o.locked || o.odds <= 0}
+                            onClick={() =>
+                              toggle(selectionFromOutcome(m, market.id, market.name, o))
+                            }
+                            className={`flex h-12 flex-col items-center justify-center rounded-md text-[10px] font-semibold transition-colors ${
+                              active
+                                ? "bg-odds-active text-odds-active-foreground"
+                                : "bg-odds text-odds-foreground hover:bg-odds-hover"
+                            }`}
+                          >
+                            <span className="opacity-70">{labels[idx] ?? o.label}</span>
+                            <span className="text-sm font-bold tabular-nums">
+                              {o.odds.toFixed(2)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="space-y-3">
-          <SectionHead title="Multiple of the day" icon={Layers} />
-          <div className="no-scrollbar flex gap-3 overflow-x-auto px-3 md:px-0">
-            {combos.map((c) => {
-              const legs = c.picks.map((m) => {
-                const market = m.markets[0]!;
-                const outcome = market.outcomes[0]!;
-                return { m, market, outcome };
-              });
-              const total = legs.reduce((acc, l) => acc * l.outcome.odds, 1);
-              const active = legs.every((l) => has(`${l.m.id}-${l.market.id}-${l.outcome.id}`));
-              return (
-                <div
-                  key={c.id}
-                  className="relative flex w-[21rem] shrink-0 flex-col overflow-hidden rounded-lg border border-border p-4 shadow-[var(--shadow-card)] md:w-[24rem]"
-                  style={{
-                    background:
-                      "radial-gradient(120% 140% at 85% 0%, color-mix(in oklab, var(--color-card) 78%, #1d4ed8) 0%, var(--color-card) 55%), linear-gradient(160deg, color-mix(in oklab, var(--color-card) 90%, #0b2740) 0%, var(--color-card) 70%)",
-                  }}
-                >
-                  <span className="absolute right-0 top-3 rounded-l-md bg-[#f5b800] px-2 py-0.5 text-[10px] font-bold text-[#031627]">
-                    + 7% BONUS
-                  </span>
-                  <p className="pr-20 font-display text-sm font-semibold text-card-foreground">
-                    {c.name}
-                  </p>
-                  <ul className="mt-3 flex-1 space-y-2.5 border-t border-border/60 pt-3">
-                    {legs.map((l) => (
-                      <li key={l.m.id} className="flex items-start gap-2">
-                        <span className="mt-0.5 text-xs leading-none">⚽</span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="truncate text-[11px] font-bold text-card-foreground">
-                              {l.m.home} - {l.m.away}
-                            </span>
-                            <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {l.m.startsAt}
-                            </span>
-                          </div>
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="truncate text-[10px] text-muted-foreground">
-                              {l.market.name} - {l.outcome.label}
-                            </span>
-                            <span className="shrink-0 text-[11px] font-bold tabular-nums text-card-foreground">
-                              {l.outcome.odds.toFixed(2)}
-                            </span>
-                          </div>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-3">
-                    <span className="text-[11px] font-semibold text-muted-foreground">
-                      {legs.length} events
-                    </span>
-                    <span className="text-[11px] font-semibold text-muted-foreground">
-                      Total odds{" "}
-                      <span className="text-base font-bold tabular-nums text-[#f5b800]">
-                        {total.toFixed(2)}
+        {combos.some((combo) => combo.picks.length >= 2) && (
+          <div className="space-y-3">
+            <SectionHead title="Multiple of the day" icon={Layers} />
+            <div className="no-scrollbar flex gap-3 overflow-x-auto px-3 md:px-0">
+              {combos
+                .filter((combo) => combo.picks.length >= 2)
+                .map((c) => {
+                  const legs = c.picks.map((m) => {
+                    const market = m.markets[0]!;
+                    const outcome = market.outcomes[0]!;
+                    return { m, market, outcome };
+                  });
+                  const total = legs.reduce((acc, l) => acc * l.outcome.odds, 1);
+                  const active = legs.every((l) => has(`${l.m.id}-${l.market.id}-${l.outcome.id}`));
+                  return (
+                    <div
+                      key={c.id}
+                      className="relative flex w-[21rem] shrink-0 flex-col overflow-hidden rounded-lg border border-border p-4 shadow-[var(--shadow-card)] md:w-[24rem]"
+                      style={{
+                        background:
+                          "radial-gradient(120% 140% at 85% 0%, color-mix(in oklab, var(--color-card) 78%, #1d4ed8) 0%, var(--color-card) 55%), linear-gradient(160deg, color-mix(in oklab, var(--color-card) 90%, #0b2740) 0%, var(--color-card) 70%)",
+                      }}
+                    >
+                      <span className="absolute right-0 top-3 rounded-l-md bg-[#f5b800] px-2 py-0.5 text-[10px] font-bold text-[#031627]">
+                        + 7% BONUS
                       </span>
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      legs.forEach((l) =>
-                        toggle({
-                          id: `${l.m.id}-${l.market.id}-${l.outcome.id}`,
-                          matchId: l.m.id,
-                          match: `${l.m.home} v ${l.m.away}`,
-                          market: l.market.name,
-                          pick: l.outcome.label,
-                          odds: l.outcome.odds,
-                        }),
-                      )
-                    }
-                    className={`mt-3 h-10 rounded-md text-xs font-semibold transition-colors ${
-                      active
-                        ? "bg-odds-active text-odds-active-foreground"
-                        : "bg-accent text-accent-foreground"
-                    }`}
-                  >
-                    {active ? "In slip" : "Add to Betslip"}
-                  </button>
-                </div>
-              );
-            })}
+                      <p className="pr-20 font-display text-sm font-semibold text-card-foreground">
+                        {c.name}
+                      </p>
+                      <ul className="mt-3 flex-1 space-y-2.5 border-t border-border/60 pt-3">
+                        {legs.map((l) => (
+                          <li key={l.m.id} className="flex items-start gap-2">
+                            <span className="mt-0.5 text-xs leading-none">⚽</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="truncate text-[11px] font-bold text-card-foreground">
+                                  {l.m.home} - {l.m.away}
+                                </span>
+                                <span className="shrink-0 text-[10px] text-muted-foreground">
+                                  {l.m.startsAt}
+                                </span>
+                              </div>
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="truncate text-[10px] text-muted-foreground">
+                                  {l.market.name} - {l.outcome.label}
+                                </span>
+                                <span className="shrink-0 text-[11px] font-bold tabular-nums text-card-foreground">
+                                  {l.outcome.odds.toFixed(2)}
+                                </span>
+                              </div>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-3">
+                        <span className="text-[11px] font-semibold text-muted-foreground">
+                          {legs.length} events
+                        </span>
+                        <span className="text-[11px] font-semibold text-muted-foreground">
+                          Total odds{" "}
+                          <span className="text-base font-bold tabular-nums text-[#f5b800]">
+                            {total.toFixed(2)}
+                          </span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          legs.forEach((l) =>
+                            toggle(
+                              selectionFromOutcome(l.m, l.market.id, l.market.name, l.outcome),
+                            ),
+                          )
+                        }
+                        className={`mt-3 h-10 rounded-md text-xs font-semibold transition-colors ${
+                          active
+                            ? "bg-odds-active text-odds-active-foreground"
+                            : "bg-accent text-accent-foreground"
+                        }`}
+                      >
+                        {active ? "In slip" : "Add to Betslip"}
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
           </div>
-        </div>
+        )}
 
-        <SportsGamesSection feedMatches={feedMatches} />
+        <SportsGamesSection feedMatches={upcoming} />
 
         <div className="space-y-3">
           <SectionHead title="Trending" icon={Sparkles} to="/casino" />

@@ -602,3 +602,11 @@ export const formatUgx = (value: number) =>
     currency: "UGX",
     maximumFractionDigits: 0,
   }).format(value);
+
+/** Render the clock from the SSE minute and period without changing bet details. */
+export function formatLiveClock(live: NonNullable<Match["live"]>, period?: number): string {
+  if (period === 2) return "HT";
+  if (period === 1 && live.minute > 45) return `45+${live.minute - 45}'`;
+  if (period === 3 && live.minute > 90) return `90+${live.minute - 90}'`;
+  return `${live.minute}'`;
+}

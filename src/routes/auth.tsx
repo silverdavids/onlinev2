@@ -21,8 +21,18 @@ import { useAuth } from "@/hooks/use-auth";
 import { PasswordRecovery } from "@/components/password-recovery";
 
 export const Route = createFileRoute("/auth")({
-  validateSearch: (search: Record<string, unknown>): { view?: "reset-password" } =>
-    search["view"] === "reset-password" ? { view: "reset-password" } : {},
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    view?: "reset-password";
+    tab?: "login" | "register";
+  } => {
+    const { tab, view } = search;
+    return {
+      ...(view === "reset-password" ? { view } : {}),
+      ...(tab === "login" || tab === "register" ? { tab } : {}),
+    };
+  },
   head: () => ({
     meta: [
       { title: "Sign in or register · SMARTBET" },
@@ -43,7 +53,7 @@ export const Route = createFileRoute("/auth")({
 
 function AuthPage() {
   const router = useRouter();
-  const { view } = Route.useSearch();
+  const { view, tab = "login" } = Route.useSearch();
   const { refreshAuth } = useAuth();
   const { refresh } = useWallet();
   const [agree, setAgree] = useState(false);
@@ -163,7 +173,16 @@ function AuthPage() {
       ) : view === "reset-password" ? (
         <PasswordRecovery onSignIn={() => void router.navigate({ to: "/auth", search: {} })} />
       ) : (
-        <Tabs defaultValue="login">
+        <Tabs
+          value={tab}
+          onValueChange={(value) =>
+            void router.navigate({
+              to: "/auth",
+              search: { tab: value === "register" ? "register" : "login" },
+              replace: true,
+            })
+          }
+        >
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="login">Sign in</TabsTrigger>
             <TabsTrigger value="register">Register</TabsTrigger>

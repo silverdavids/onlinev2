@@ -18,6 +18,7 @@ import { kickoffOptions, marketOptions, matches, sports } from "@/lib/betting-da
 export type SportsFilterState = {
   sport: string;
   league: string;
+  country?: string | undefined;
   market: string;
   kickoff: string;
 };
@@ -40,12 +41,7 @@ export function SportsFilters({
   showKickoff?: boolean;
   matchesList?: typeof matches;
 }) {
-  const activeMatches =
-    Array.isArray(matchesList) && matchesList.length > 0
-      ? matchesList
-      : Array.isArray(matches)
-        ? matches
-        : [];
+  const activeMatches = matchesList ?? [];
   const leagues = Array.from(
     new Set(
       activeMatches
@@ -63,7 +59,7 @@ export function SportsFilters({
       <div className="grid grid-cols-3 gap-2.5">
         <Select
           value={value.sport}
-          onValueChange={(v) => onChange({ ...value, sport: v, league: "all" })}
+          onValueChange={(v) => onChange({ ...value, sport: v, league: "all", country: undefined })}
         >
           <SelectTrigger className="h-10 rounded-md bg-background text-xs font-medium">
             <SelectValue placeholder="Sport" />
@@ -78,7 +74,10 @@ export function SportsFilters({
           </SelectContent>
         </Select>
 
-        <Select value={value.league} onValueChange={(v) => onChange({ ...value, league: v })}>
+        <Select
+          value={value.league}
+          onValueChange={(v) => onChange({ ...value, league: v, country: undefined })}
+        >
           <SelectTrigger className="h-10 rounded-md bg-background text-xs font-medium">
             <SelectValue placeholder="League" />
           </SelectTrigger>
@@ -138,6 +137,7 @@ export function filterMatches(all: typeof matches, f: SportsFilterState) {
     if (f.league !== "all" && (m.league || "").toLowerCase() !== f.league.toLowerCase()) {
       return false;
     }
+    if (f.country && m.country !== f.country) return false;
     if (f.kickoff !== "all" && m.day !== f.kickoff) {
       return false;
     }
