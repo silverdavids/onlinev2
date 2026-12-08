@@ -2,10 +2,11 @@ name: Build SmartBet Test Frontend
 
 on:
   workflow_dispatch:
-   push:
+  push:
     branches:
       - integration/smartbet-auth
       - integration/develop-api-contracts
+      - integration/ui-favorites-20261208
     paths:
       - "Dockerfile"
       - ".dockerignore"
