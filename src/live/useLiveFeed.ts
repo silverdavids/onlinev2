@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import protobuf from "protobufjs";
-import { io, type Socket } from "socket.io-client";
 import type { LiveMatch } from "@/src/domain/live";
-import { mapLiveFeedGame, mergeLiveMatches } from "@/src/live/liveFeedMapper";
+import { applyLiveCodes, applyLiveDiff, mapLiveFeedGame, mergeLiveMatches } from "@/src/live/liveFeedMapper";
 
-const DEFAULT_SOCKET_URL = "https://socket.smbet.net";
+const DEFAULT_EVENTS_URL = "https://live.smbet.net/events";
+const RETRY_DELAY_MS = 5000;
 const PROTO_FILES = [
   "/protos/event.proto",
   "/protos/game.proto",
@@ -23,31 +23,16 @@ type LiveFeedState = {
   lastUpdatedAt: string | null;
 };
 
-const liveSocketUrl = (): string =>
-  process.env.NEXT_PUBLIC_LIVE_SOCKET_URL?.trim() || DEFAULT_SOCKET_URL;
+const liveEventsUrl = (): string =>
+  process.env.NEXT_PUBLIC_LIVE_EVENTS_URL?.trim() || DEFAULT_EVENTS_URL;
 
-const decodePayload = (payload: unknown): Uint8Array | null => {
-  if (typeof payload === "string") {
-    const binary = window.atob(payload);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    return bytes;
+const decodePayload = (payload: string): Uint8Array => {
+  const binary = window.atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
   }
-
-  if (payload instanceof ArrayBuffer) return new Uint8Array(payload);
-  if (payload instanceof Uint8Array) return payload;
-
-  if (
-    payload &&
-    typeof payload === "object" &&
-    typeof (payload as { data?: unknown }).data === "string"
-  ) {
-    return decodePayload((payload as { data: string }).data);
-  }
-
-  return null;
+  return bytes;
 };
 
 const gameListFromEnvelope = (value: unknown): unknown[] => {
@@ -56,25 +41,7 @@ const gameListFromEnvelope = (value: unknown): unknown[] => {
   return Array.isArray(obj) ? obj : [];
 };
 
-const normalizeDiff = (value: unknown): LiveMatch | null => {
-  const mapped = mapLiveFeedGame(value);
-  if (mapped) return mapped;
-
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const std = raw.std ?? raw.id;
-  if (std === null || std === undefined) return null;
-
-  return mapLiveFeedGame({
-    ...raw,
-    std,
-    bt: raw.bt ?? raw.odds,
-    sc: raw.sc ?? raw.scores,
-  });
-};
-
 export const useLiveFeed = (): LiveFeedState & { refresh: () => void } => {
-  const socketRef = useRef<Socket | null>(null);
   const rootRef = useRef<protobuf.Root | null>(null);
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [state, setState] = useState<LiveFeedState>({
@@ -85,17 +52,27 @@ export const useLiveFeed = (): LiveFeedState & { refresh: () => void } => {
   });
 
   const refresh = useCallback(() => {
-    const socket = socketRef.current;
-    if (socket) {
-      socket.disconnect();
-      socketRef.current = null;
-    }
     setReconnectSeq((current) => current + 1);
     setState((current) => ({ ...current, isConnecting: true, error: null }));
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    let events: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const update = (change: (matches: LiveMatch[]) => LiveMatch[]) => {
+      setState((current) => ({
+        matches: change(current.matches),
+        isConnecting: false,
+        error: null,
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    };
+
+    const fail = (error: string) => {
+      setState((current) => ({ ...current, isConnecting: false, error }));
+    };
 
     const connect = async () => {
       try {
@@ -103,103 +80,61 @@ export const useLiveFeed = (): LiveFeedState & { refresh: () => void } => {
         if (cancelled) return;
         rootRef.current = root;
         const eventType = root.lookupType("bet720_protocol_buffers.Event");
-        const socket = io(liveSocketUrl(), {
-          transports: ["websocket", "polling"],
-          reconnection: true,
-          reconnectionAttempts: 5,
-          timeout: 15000,
-        });
-        socketRef.current = socket;
+        const stream = new EventSource(liveEventsUrl());
+        events = stream;
 
-        socket.on("connect", () => {
-          setState((current) => ({
-            ...current,
-            isConnecting: false,
-            error: null,
-          }));
-        });
+        // every connection starts with a full snapshot, so matches that ended
+        // while disconnected go
+        stream.onopen = () => update(() => []);
 
-        socket.on("connect_error", (error) => {
-          setState((current) => ({
-            ...current,
-            isConnecting: false,
-            error: error.message || "Live feed connection failed.",
-          }));
-        });
-
-        socket.on("disconnect", () => {
-          setState((current) => ({ ...current, isConnecting: false }));
-        });
-
-        socket.on("expired-key", (key: unknown) => {
-          if (typeof key !== "string") return;
-          const matchId = key.replace(/^live_game_/, "").replace(/^buffer_/, "");
-          setState((current) => ({
-            ...current,
-            matches: current.matches.filter((match) => match.matchId !== matchId),
-            lastUpdatedAt: new Date().toISOString(),
-          }));
-        });
-
-        socket.on("buffers", (payload: unknown) => {
-          const bytes = decodePayload(payload);
-          if (!bytes) return;
-          try {
-            const decoded = eventType.toObject(eventType.decode(bytes), {
-              arrays: true,
-              objects: true,
-            });
-            const incoming = gameListFromEnvelope(decoded)
-              .map(mapLiveFeedGame)
-              .filter((match): match is LiveMatch => match !== null)
-              .filter((match) => !match.league.includes("Esoccer"));
-            if (incoming.length === 0) return;
-            setState((current) => ({
-              ...current,
-              matches: mergeLiveMatches(current.matches, incoming),
-              isConnecting: false,
-              error: null,
-              lastUpdatedAt: new Date().toISOString(),
-            }));
-          } catch {
-            setState((current) => ({
-              ...current,
-              isConnecting: false,
-              error: "A live feed update could not be decoded.",
-            }));
+        stream.onerror = () => {
+          fail("Live feed connection failed.");
+          // the browser retries a dropped stream itself, but gives up after an
+          // HTTP error
+          if (stream.readyState === EventSource.CLOSED && !cancelled) {
+            retryTimer = setTimeout(refresh, RETRY_DELAY_MS);
           }
+        };
+
+        const listen = (name: string, handle: (data: string) => void) => {
+          stream.addEventListener(name, (message) => {
+            try {
+              handle(message.data);
+            } catch {
+              fail("A live feed update could not be decoded.");
+            }
+          });
+        };
+
+        listen("buffers", (data) => {
+          const decoded = eventType.toObject(eventType.decode(decodePayload(data)), {
+            arrays: true,
+            objects: true,
+          });
+          const incoming = gameListFromEnvelope(decoded)
+            .map(mapLiveFeedGame)
+            .filter((match): match is LiveMatch => match !== null)
+            .filter((match) => !match.league.includes("Esoccer"));
+          if (incoming.length === 0) return;
+          update((matches) => mergeLiveMatches(matches, incoming));
         });
 
-        socket.on("buffer-diffs", (payload: unknown) => {
-          try {
-            const raw =
-              typeof payload === "string" ? JSON.parse(payload) : payload;
-            const match = normalizeDiff(raw);
-            if (!match) return;
-            setState((current) => ({
-              ...current,
-              matches: mergeLiveMatches(current.matches, [match]),
-              isConnecting: false,
-              error: null,
-              lastUpdatedAt: new Date().toISOString(),
-            }));
-          } catch {
-            setState((current) => ({
-              ...current,
-              isConnecting: false,
-              error: "A live feed update could not be decoded.",
-            }));
-          }
+        listen("buffer-diffs", (data) => {
+          const diff: unknown = JSON.parse(data);
+          update((matches) => applyLiveDiff(matches, diff));
+        });
+
+        listen("codes", (data) => {
+          const codes = JSON.parse(data) as Record<string, number>;
+          update((matches) => applyLiveCodes(matches, codes));
+        });
+
+        listen("expired-key", (data) => {
+          const matchId = data.replace(/^live_game_/, "").replace(/^buffer_/, "");
+          update((matches) => matches.filter((match) => match.matchId !== matchId));
         });
       } catch (error) {
-        setState((current) => ({
-          ...current,
-          isConnecting: false,
-          error:
-            error instanceof Error
-              ? error.message
-              : "Live feed connection failed.",
-        }));
+        fail(error instanceof Error ? error.message : "Live feed connection failed.");
       }
     };
 
@@ -207,10 +142,10 @@ export const useLiveFeed = (): LiveFeedState & { refresh: () => void } => {
 
     return () => {
       cancelled = true;
-      socketRef.current?.disconnect();
-      socketRef.current = null;
+      clearTimeout(retryTimer);
+      events?.close();
     };
-  }, [reconnectSeq]);
+  }, [reconnectSeq, refresh]);
 
   return useMemo(() => ({ ...state, refresh }), [refresh, state]);
 };

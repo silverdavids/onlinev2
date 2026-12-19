@@ -78,7 +78,7 @@ NEXT_PUBLIC_API_WITH_CREDENTIALS=true
 NEXT_PUBLIC_API_DEBUG=false
 NEXT_PUBLIC_MATCHES_API_BASE_URL=https://api-games.smbet.net
 NEXT_PUBLIC_MATCHES_API_PATH=/
-NEXT_PUBLIC_LIVE_SOCKET_URL=https://socket.smbet.net
+NEXT_PUBLIC_LIVE_EVENTS_URL=https://live.smbet.net/events
 ```
 
 These are build arguments, not runtime fixes for an already-published image: Next.js freezes NEXT_PUBLIC values at build time. See [Next.js 14 environment variables](https://nextjs.org/docs/14/app/building-your-application/configuring/environment-variables#bundling-environment-variables-for-the-browser). The Docker runtime remains `NODE_ENV=production`, `PORT=3000`, `HOSTNAME=0.0.0.0`. Keep the existing published port 9005 and proxy arrangement; no new runtime secret is introduced.

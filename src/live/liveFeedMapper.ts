@@ -178,3 +178,81 @@ export const mergeLiveMatches = (
     return left.shortCode - right.shortCode;
   });
 };
+
+const BET365 = 365;
+
+const mergeDiffMarkets = (
+  match: LiveMatch,
+  raw: Record<string, unknown>
+): LiveMarket[] => {
+  const sent = Array.isArray(raw.bt) ? raw.bt : null;
+  const removed = Array.isArray(raw.btRemove) ? raw.btRemove : [];
+  if (!sent && removed.length === 0) return match.markets;
+
+  const incoming = (sent ?? [])
+    .map(mapMarket)
+    .filter((market): market is LiveMarket => market !== null);
+
+  // bet365 sends its whole market list; the others send the changed markets
+  // and the keys of the dropped ones
+  if (sent && match.bookmakerId === BET365) return incoming;
+
+  const replaced = new Set(removed.map((key) => String(key).toUpperCase()));
+  (sent ?? []).forEach((market) => {
+    const entry = market as Record<string, unknown>;
+    replaced.add(`${entry.n ?? ""}|${marketLine(entry) ?? ""}`.toUpperCase());
+  });
+
+  return [
+    ...match.markets.filter((market) => !replaced.has(market.key.toUpperCase())),
+    ...incoming,
+  ];
+};
+
+// a diff carries only what changed, so a field it leaves out keeps its value
+export const applyLiveDiff = (matches: LiveMatch[], diff: unknown): LiveMatch[] => {
+  if (!diff || typeof diff !== "object") return matches;
+  const raw = diff as Record<string, unknown>;
+  const matchId = toStringOrNull(raw.std);
+
+  return matches.map((match) => {
+    if (match.matchId !== matchId) return match;
+
+    const pair = getNested(getNested(raw.scores, "scoreline"), "to");
+    const goal = getNested(raw.sc, "GOAL") ?? getNested(raw.sc, "goal");
+    const [homeScore, awayScore] = pair
+      ? [toNumber(getNested(pair, "home")), toNumber(getNested(pair, "away"))]
+      : Array.isArray(goal)
+        ? getScorePair(raw.sc)
+        : [null, null];
+    const clock = raw.tss ?? raw.seconds;
+    const seconds = parseMatchTimeSeconds(raw.tm, clock) || match.matchTimeSeconds;
+    const stateId = toStringOrNull(raw.st) ?? match.eventStateId;
+    const blocked = toNumber(raw.b);
+
+    return {
+      ...match,
+      shortCode: toNumber(raw.cd) || match.shortCode,
+      period: toNumber(raw.p ?? raw.period) ?? match.period,
+      // the diff carries a new state id without its name
+      eventState: stateId === match.eventStateId ? match.eventState : null,
+      eventStateId: stateId,
+      matchTime: toStringOrNull(clock) ?? match.matchTime,
+      matchTimeSeconds: seconds,
+      minute: Math.floor(seconds / 60),
+      homeScore: homeScore ?? match.homeScore,
+      awayScore: awayScore ?? match.awayScore,
+      blocked: blocked === null ? match.blocked : blocked !== 0,
+      markets: mergeDiffMarkets(match, raw),
+    };
+  });
+};
+
+export const applyLiveCodes = (
+  matches: LiveMatch[],
+  codes: Record<string, number>
+): LiveMatch[] =>
+  matches.map((match) => ({
+    ...match,
+    shortCode: codes[match.matchId] || match.shortCode,
+  }));

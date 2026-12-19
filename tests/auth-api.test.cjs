@@ -197,12 +197,12 @@ test('auth provider refuses to report login success without a confirmed session'
   assert.equal(provider.state().isAuthenticated, false);
 });
 
-test('release settings use the same-origin API and retain independent odds and socket origins', () => {
+test('release settings use the same-origin API and retain independent odds and live feed origins', () => {
   const workflow = fs.readFileSync('.github/workflows/docker.yml', 'utf8');
   assert.match(workflow, /^\s+NEXT_PUBLIC_API_BASE_URL=\s*$/m);
   assert.match(workflow, /NEXT_PUBLIC_API_WITH_CREDENTIALS=true/);
   assert.match(workflow, /NEXT_PUBLIC_MATCHES_API_BASE_URL=https:\/\/api-games\.smbet\.net/);
-  assert.match(workflow, /NEXT_PUBLIC_LIVE_SOCKET_URL=https:\/\/socket\.smbet\.net/);
+  assert.match(workflow, /NEXT_PUBLIC_LIVE_EVENTS_URL=https:\/\/live\.smbet\.net\/events/);
   assert.match(workflow, /onlinev2:sha-\$\{\{ github.sha \}\}/);
   assert.doesNotMatch(workflow, /docker service update/);
 });
